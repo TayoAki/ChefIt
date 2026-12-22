@@ -11,7 +11,7 @@ import { n, slug, today, list, pd } from '../core/util.js';
 const MODEL = () => env('CLAUDE_MODEL') || 'claude-opus-5-6';
 const DAILY = () => Number(env('AI_DAILY_LIMIT')) || 20;
 let one: Anthropic;
-const claude = () => (one ??= new Anthropic({ apiKey: env('ANTHROPIC_API_KEY'), timeout: 120_000, maxRetries: 1 }));
+const claude = () => (one ??= new Anthropic({ apiKey: env('ANTHROPIC_API_KEY'), authToken: null, timeout: 120_000, maxRetries: 1 }));
 const obj = (properties: any) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const S = { type: 'string' }, N = { type: 'number' };
 const MENU = obj({ name: S, desc: S, dishes: { type: 'array', items: obj({ name: S, course: { type: 'string', enum: COURSES }, steps: S, ing: { type: 'array', items: obj({ q: N, u: S, n: S, a: { type: 'string', enum: AISLES }, c: N }) } }) } });

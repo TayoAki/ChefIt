@@ -13,8 +13,8 @@ export const POST: APIRoute = async ({ request }) => {
   const on = f.OptOutType === 'START' || START.test(f.Body || ''), off = f.OptOutType === 'STOP' || STOP.test(f.Body || ''), phone = e164(f.From);
   if (phone && (on || off)) {
     const bare = phone.replace(/^\+1/, '');
-    await sql()`update profiles set sms_ok = ${on}, sms_at = now() where right(regexp_replace(phone, '\D', '', 'g'), 10) = ${bare}`;
-    await sql()`update chef_private set sms_ok = ${on} where right(regexp_replace(phone, '\D', '', 'g'), 10) = ${bare}`;
+    await sql()`update profiles set sms_ok = ${on}, sms_at = now() where right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = ${bare}`;
+    await sql()`update chef_private set sms_ok = ${on} where right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = ${bare}`;
   }
   return new Response('<?xml version="1.0" encoding="UTF-8"?><Response></Response>', { headers: { 'content-type': 'text/xml' } });
 };

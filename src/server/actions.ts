@@ -70,6 +70,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   async book(c, a) {
     const u = me(c), id = str(a.id, 36); if (!isId(id) || !isId(a.chefId)) throw new Oops('Start the request again.');
     await change(async tx => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`; // a double tap waits here, then finds the first one
       const [had] = await tx`select id from bookings where id = ${id}`; if (had) return;
       const [ch] = await tx`select * from chefs where id = ${a.chefId} and approved and not hidden`; if (!ch) throw new Oops('This chef is not taking bookings right now.');
       await limit(tx, u.id, 'book', 12, 'That is a lot of requests for one day. Try again tomorrow.', today());
@@ -310,7 +311,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   /* chef: money */
   async conf(c, a) {
     const id = cook(c); let now = '';
-    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const [p] = isId(a.pay) ? await tx`update payments set status = 'received', settled_at = now() where id = ${a.pay} and booking_id = ${b.id} and status = 'pending' and stripe_session is null and kind <> 'refund' returning *` : []; plus(p); await landed(tx, b.id, p.id); [{ status: now }] = await tx`select status from bookings where id = ${b.id}` as any; if (b.status === 'approved' && now !== 'booked') now = 'part'; else if (b.status !== 'approved') now = ''; });
+    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const [p] = isId(a.pay) ? await tx`update payments set status = 'received', settled_at = now() where id = ${a.pay} and booking_id = ${b.id} and status = 'pending' and stripe_session is null and kind <> 'refund' returning *` : []; plus(p); await landed(tx, b.id, p.id); [{ status: now }] = await tx`select status from bookings where id = ${b.id}` as any; if (b.status !== 'approved') now = ''; });
     return { toast: now === 'booked' ? 'Deposit confirmed. The date is booked.' : 'Payment confirmed' };
   },
   async notcome(c, a) { const id = cook(c); await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const [p] = isId(a.pay) ? await tx`update payments set status = 'failed' where id = ${a.pay} and booking_id = ${b.id} and status = 'pending' and stripe_session is null and kind <> 'refund' returning *` : []; plus(p); const t = `The ${m(p.cents / 100)} by ${p.method} has not arrived. Can you check it?`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: 'notcome:' + p.id, subject: 'Your payment has not arrived', text: t, path: '/bookings/' + b.id }); }); return { toast: 'The client has been told' }; },
