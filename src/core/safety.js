@@ -29,10 +29,12 @@ export function risks(j, mn = menuOf(j)) {
   } return o;
 }
 export const clashes = (j, mn = menuOf(j)) => risks(j, mn).clash;
+/* Ingredients that stay cold. Rice flour or vanilla beans are fine on a shelf, so this is narrower than the list for finished food. */
+const COLD_ING = /cream cheese|pastry cream|whipped cream|custard|cr[eè]me fra[iî]che|ricotta|mascarpone|mozzarella|\b(chicken|beef|pork|turkey|lamb|bacon|ham|sausage|fish|salmon|shrimp|crab)\b/i;
 /** What a check found, as plain keys, so a tick or a swap note can be tied to exactly that. */
-export const riskKeys = k => ({ blind: [...new Set(k.blind)], clash: [...new Set(k.clash.map(c => c.dish + '|' + c.a + (c.label ? '|' + c.ing : '')))] });
-/** What the maker has already dealt with: listed on the draft, or everything on the version that was sent. */
-export const passed = j => { const d = j.draft, k = riskKeys(risks(j)); return { blind: d?.blindFor ?? ((d?.blindOk ?? j.blindOk) ? k.blind : []), clash: d?.alFor ?? ((d?.alOk ?? j.alOk) ? k.clash : []) }; };
+export const riskKeys = k => ({ blind: [...new Set(k.blind)], clash: [...new Set(k.clash.map(c => [c.dish, c.a, c.ing || ''].join('|')))] });
+/** What the maker has already dealt with: listed on the draft, or kept from when the price was sent. */
+export const passed = j => { const d = j.draft; return { blind: d?.blindFor ?? ((d?.blindOk ?? j.blindOk) ? j.sentFor?.blind ?? [] : []), clash: d?.alFor ?? ((d?.alOk ?? j.alOk) ? j.sentFor?.clash ?? [] : []) }; };
 /** One phrase per dish and allergen, naming the ingredients when they are not obvious. */
 export const clashTxt = c => {
   const o = new Map(); for (const x of c) { const k = x.label ? `${x.ing} in ${x.dish} failed your label check` : `${x.dish} has ${x.a}`, s = o.get(k) || new Set(); if (!x.label && x.ing && !x.ing.toLowerCase().includes(x.a.replace(/s$/, ''))) s.add(x.ing); o.set(k, s); }
@@ -42,7 +44,7 @@ export const clashTxt = c => {
 export const COLD = /cream cheese|cheesecake|custard|cr[eè]me|pastry cream|whipped cream|mousse|tres leches|tiramisu|pudding|quiche|\b(chicken|beef|pork|turkey|lamb|bacon|ham|sausage|fish|salmon|shrimp|crab|rice|beans|soup|stew|salsa|curry)\b/i;
 export function permit(j) {
   if (isOrder(j)) {
-    const k = chef(j.chefId)?.kitchen, cold = lines(j).filter(l => COLD.test([l.n, l.s, l.f, l.t, ...recsOf(S.d.menus[l.id]).map(r => r.name)].join(' ')) || recsOf(S.d.menus[l.id]).some(r => (r.ing || []).some(i => i.a === 'Meat and fish' || COLD.test(i.n) || /ricotta|mascarpone|mozzarella/i.test(i.n))));
+    const k = chef(j.chefId)?.kitchen, cold = lines(j).filter(l => COLD.test([l.n, l.s, l.f, l.t, ...recsOf(S.d.menus[l.id]).map(r => r.name)].join(' ')) || recsOf(S.d.menus[l.id]).some(r => (r.ing || []).some(i => i.a === 'Meat and fish' || COLD_ING.test(i.n))));
     if (k === 'licensed') return ['ok', 'Licensed kitchen', 'You said you cook in a licensed kitchen. Keep the permit where you can show it.'];
     if (k !== 'home') return ['', 'Say where you cook', 'Open your profile, then Orders, and say if you cook at home or in a licensed kitchen. The rules are different.'];
     if (cold.length) return ['no', 'May need a licensed kitchen', `The home kitchen law covers only food that is safe without a fridge. Check ${list([...new Set(cold.map(l => l.n))])} before you sell it from home.`];

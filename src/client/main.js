@@ -7,7 +7,7 @@ import { busy, detect, groceries, qty, shut } from '../core/safety.js';
 import { go } from '../core/routes.js';
 import { get, v, clearF, picked, safeUrl, ico, sums } from '../ui/draw.js';
 import { labelText } from '../core/words.js';
-import { howOf } from '../ui/client.js';
+import { cartQ, howOf } from '../ui/client.js';
 import { qForm, qPrev, qRisk, qRows, qTot } from '../ui/chef.js';
 import { bubbles, T } from '../ui/messages.js';
 import { draw, drawSheet as sheetHtml, prepare, readCart } from '../ui/render.js';
@@ -100,7 +100,7 @@ const A = {
     const x = S.d.menus[k], l = line(x, { s: v('i_s'), f: v('i_f'), t: v('i_t'), q: v('i_q', x.minQty) }), y = { id: k, s: l.s, f: l.f, t: l.t, q: l.q }, near = (view === 'chef' || view === 'book') && id === x.chefId;
     let cart = near ? S.f.b_cart || [] : []; if (!near) try { cart = readCart(sessionStorage.getItem('cart:' + x.chefId), x.chefId); } catch {}
     const had = cart.find(z => sameLine(z, y)); if (had) had.q = Math.min(500, had.q + y.q); else cart.push(y); S.sheet = null;
-    if (!near) return location.assign(go('book-' + x.chefId, 'cart=' + encodeURIComponent(JSON.stringify(cart))));
+    if (!near) { try { sessionStorage.setItem('cart:' + x.chefId, JSON.stringify(cart)); } catch {} return location.assign(go('book-' + x.chefId, cartQ(x.chefId, cart))); }
     S.f.b_cart = cart; S.cartLost = false; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order');
   },
   addcus: () => { const t = get('b_cus').trim(); if (!t) return toast('Say what you would like made'); (S.f.b_cart ||= []).push({ id: '', s: '', f: '', t, q: 1 }); S.f.b_cus = ''; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order'); },
@@ -109,7 +109,7 @@ const A = {
   zadd: () => { (S.f.mn_z ||= []).push({ n: '', p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|mn_z"]')].at(-1)?.focus(); }, zdel: i => { S.f.mn_z.splice(+i, 1); render(); },
   qdel: i => { qItems().splice(+i, 1); render(); }, qcus: () => { qItems().push({ id: '', n: '', u: '', s: '', f: '', t: '', q: 1, p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|q_items"]')].at(-1)?.focus(); },
   copylabel: i => { const l = lines(job(id))[i], x = S.d.menus[l.id], rs = (x.recipeIds || []).map(r => S.d.recipes[r]).filter(Boolean); copy(labelText(x, rs, [...new Set([...rs.flatMap(r => detect(r)), ...scan({ n: lineTxt(l) }).has])], me(), l), 'Label text copied'); },
-  inc: (k, d, lo) => { const e = document.getElementById(k); if (/^i_/.test(k)) { S.f[k] = String(Math.min(500, Math.max(n(lo), n(e.value) + n(d)))); return showSheet(); } e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
+  inc: (k, d, lo) => { const e = document.getElementById(k); if (/^i_/.test(k)) { S.f[k] = String(Math.min(500, Math.max(n(lo), n(e.value) + n(d)))); $('#sheet')._h = ''; return showSheet(); } e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
   day: (k, d) => { S.f[k] = d; S.err = ''; saveBook(); render(); }, cm: (d, cur) => { const x = pd(cur + '-01'); x.setMonth(x.getMonth() + +d); S.cm = ds(x).slice(0, 7); render(); },
   sheet: (k, x) => { if (k === 'menu') clearF('i_'); S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
   filt: (k, x) => { S.f[k] = v(k) === x ? 'any' : x; render(); }, clearx: () => { clearF('x_'); S.sheet = null; render(); }, search: () => { S.sheet = null; render(); top0(); },
@@ -202,9 +202,9 @@ $('#sheet').addEventListener('close', () => { S.sheet = null; S.err = ''; }); $(
 addEventListener('pageshow', e => { if (e.persisted) { lock(false); refresh(true); } });
 
 /* ---------- start ---------- */
-if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } else if (x && new URLSearchParams(location.search).get('cart')) Object.assign(S.f, x.f, { b_cart: S.f.b_cart, b_sv: S.f.b_sv }); } catch {}
+if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } else if (x && /[?&](cart=|for=order)/.test(location.search)) Object.assign(S.f, x.f, { b_cart: S.f.b_cart, b_sv: S.f.b_sv }); } catch {}
   // The order kept with this page wins, unless the address brought its own.
-  let kept = null; try { kept = sessionStorage.getItem('cart:' + id); } catch {} const q0 = new URLSearchParams(location.search), own = q0.get('cart') || (q0.get('again') && S.again?.service === 'order'); S.f.b_cart = readCart(kept !== null && !own ? kept : JSON.stringify(S.f.b_cart || []), id); saveCart(); render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
+  let kept = null; try { kept = sessionStorage.getItem('cart:' + id); } catch {} const q0 = new URLSearchParams(location.search), own = q0.get('cart') || (q0.get('again') && S.again?.service === 'order'); S.f.b_cart = readCart(kept !== null && !own ? kept : JSON.stringify(S.f.b_cart || []), id); if (S.cartLost) S.bs = 0; saveCart(); render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
 else if (view === 'chef') { try { S.f.b_cart = readCart(sessionStorage.getItem('cart:' + id), id); } catch {} render(); } else if (view === 'explore') { try { Object.assign(S.f, JSON.parse(sessionStorage.getItem('find') || '{}')); } catch {} render(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
 try { const x = JSON.parse(sessionStorage.getItem('toast') || 'null'); sessionStorage.removeItem('toast'); if (x) toast(...x); } catch {}
 { const q = new URLSearchParams(location.search), paid = view === 'booking' && q.get('paid'), st = q.get('stripe');

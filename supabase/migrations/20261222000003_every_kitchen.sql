@@ -53,3 +53,6 @@ declare most int; begin
   return new;
 end $$;
 create trigger full_day before insert or update on public.order_days for each row execute function public.check_order_day();
+
+-- What the maker had checked when the price went out: the allergens and items a note or a tick was given for.
+alter table public.booking_private add column if not exists sent_for jsonb;

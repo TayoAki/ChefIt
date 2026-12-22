@@ -290,13 +290,13 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
         const lost = isOrder(w) && lines(w).find((l: any) => l.id && j.items.every((y: any) => y.id !== l.id) && !own.has(l.id)); if (lost) throw new Oops(`${lost.n} is not on your list any more. Remove it and add it again.`);
         if (q.discount > cx.food + n(q.travel) + n(q.helper) + n(q.rush)) throw new Oops('The discount is bigger than the price.');
         if (cx.miss) throw new Oops(`The sales tax rate for ${fd(cx.miss)} is not confirmed yet, so this quote has to wait.`);
-        return { q: freeze(w), food: w.food, menuId: w.menuId, mn, alOk: k.clash.length ? dr.alOk : '', blind: k.blind.length > 0, total: cx.total, tax: cx.tax };
+        return { q: freeze(w), food: w.food, menuId: w.menuId, mn, alOk: k.clash.length ? dr.alOk : '', keys: riskKeys(k), blind: k.blind.length > 0, total: cx.total, tax: cx.tax };
       });
       const d: any = await D.kitchen(tx, id, b.id);
       const [{ held }] = await tx`select exists (select 1 from payments where booking_id = ${b.id} and kind <> 'tip' and status in ('received', 'pending')) as held`;
       await tx`update agreements set void = true where booking_id = ${b.id} and not void`;
       await tx`update bookings set quote = ${tx.json(M.quoteIn(r.q) as any)}, menu_id = ${r.menuId || null}, menu = ${tx.json(snap(r.mn, d) as any)}, al_ok = ${r.alOk}, food = ${r.food}, change = '', trued_cents = null, status = 'quoted' where id = ${b.id}`;
-      await tx`update booking_private set draft = null, blind_ok = ${r.blind} where booking_id = ${b.id}`;
+      await tx`update booking_private set draft = null, blind_ok = ${r.blind}, sent_for = ${tx.json(r.keys)} where booking_id = ${b.id}`;
       if (!held) await free(tx, b.id);
       const nm = await chefName(tx, id);
       msg = `Your quote is ready: ${m(r.total)}${r.tax ? ' with tax' : ''}. Approve it on your booking page and I will hold ${b.service === 'order' ? 'your place' : 'the date'}.`; await say(tx, b.id, 'chef', msg);
@@ -597,8 +597,10 @@ const TAKEN = new Set(['www', 'api', 'app', 'admin', 'owner', 'kitchen', 'mail',
 /** A total the app sent by itself was never seen by the maker, so it is only good while a new order for that day would still be. */
 async function still(tx: Tx, b: any, paying = false) {
   if (!b.quote?.auto || (paying && b.status !== 'approved')) return;
-  const [c] = await tx`select name, approved, hidden, lead_days, blocked, open_days, rush_fee_cents, rush_hours from chefs where id = ${b.chef_id}`, left = gap(b.date);
-  if (c.approved && !c.hidden && left >= c.lead_days && !c.blocked?.includes(b.date) && c.open_days.includes(pd(b.date).getDay()) && !(left <= 0 && String(b.time).slice(0, 5) <= now().slice(11, 16)) && !(left * 24 < c.rush_hours && c.rush_fee_cents > (b.quote.rush || 0))) return;
+  const [c] = await tx`select name, approved, hidden, lead_days, blocked, open_days, rush_fee_cents, rush_hours, services, pickup, delivers, open_from, open_to from chefs where id = ${b.chef_id}`, left = gap(b.date), at = String(b.time).slice(0, 5);
+  const ids = [...new Set(b.quote.items.map((l: any) => l.id))] as string[], [{ on }] = await tx`select count(*)::int as on from menus where chef_id = ${b.chef_id} and not hidden and deleted_at is null and id in ${tx(ids)}`, [visit] = paying ? [] : await tx`select 1 from chef_dates where chef_id = ${b.chef_id} and date = ${b.date}`;
+  const sells = c.services.includes('order') && (b.how === 'delivery' ? c.delivers : c.pickup) && at >= c.open_from.slice(0, 5) && at <= c.open_to.slice(0, 5) && on === ids.length && !visit;
+  if (sells && c.approved && !c.hidden && left >= c.lead_days && !c.blocked?.includes(b.date) && c.open_days.includes(pd(b.date).getDay()) && !(left <= 0 && at <= now().slice(11, 16)) && !(left * 24 < c.rush_hours && c.rush_fee_cents > (b.quote.rush || 0))) return;
   throw new Oops(paying ? `${c.name} needs to check this date again. Send a message before you pay.` : `${c.name} needs to check this date again. Ask for a change below and they will send a new total.`);
 }
 /** What a client may pay right now, and how much. The browser never sets a deposit or balance. */

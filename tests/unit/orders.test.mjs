@@ -19,5 +19,6 @@ test('a home kitchen is told when an item needs a fridge', () => { run([['k', {}
 test('agreement wording and prices read well', () => { run([['k', {}]], {}, () => { const t = termLines(J()).join(' '); assert.doesNotMatch(t, /undefined|NaN|\bguest/); assert.match(t, /pick/i); }); assert.equal(per(menus.k), 'a dozen'); assert.equal(per(menus.z), 'each'); });
 test('a note is never passed as safe on its own, and home food made with meat is flagged', () => {
   run([['k', { t: 'dip half in milk chocolate' }]], { allergies: ['tree nuts'] }, () => assert.equal(F.risks(J()).blind.length, 1)); recipes.flour.ing.push({ q: 1, u: 'lb', n: 'ground beef', a: 'Meat and fish', c: 5 }); run([['k', {}]], {}, () => assert.equal(F.permit(J())[0], 'no')); recipes.flour.ing.pop();
+  recipes.flour.ing.push({ q: 1, u: 'cup', n: 'rice flour', a: 'Pantry', c: 1 }, { q: 1, u: '', n: 'vanilla beans', a: 'Pantry', c: 1 }); run([['k', {}]], {}, () => assert.equal(F.permit(J())[0], 'ok')); recipes.flour.ing.splice(-2);
 });
 test('a label names the flavor and what is in it', () => { const t = labelText({ name: 'Cake' }, [], ['wheat', 'peanuts'], { name: 'Ruby', kitchen: 'home' }, { s: 'Small', f: 'Peanut butter', t: '' }); assert.match(t, /^Cake, Small, Peanut butter/); assert.match(t, /Contains: wheat, peanuts/); assert.match(t, /Add what goes into: Peanut butter/); });

@@ -92,7 +92,7 @@ test('switching between pickup and delivery always moves the fee', async () => {
   ok(await ann.act('change', { id, text: 'I will come' })); ok(await b.act('saveq', { id, q: {} })); ok(await edit(id, await row(id), { how: 'pickup' })); ok(await b.act('sendq', { id, q: {} })); assert.equal((await totals(ann, id)).sub, 48);
 });
 test('a total nobody checked runs out when a new order for that day would', async () => {
-  const id = await setup({ date: inDays(53) }); ok(await profile({ leadDays: 60 })); assert.match((await sign(ann, id)).r.error, /check this date/); ok(await profile({ blocked: [inDays(53)] })); assert.match((await sign(ann, id)).r.error, /check this date/); ok(await profile()); ok((await sign(ann, id)).r);
+  const id = await setup({ date: inDays(53) }); ok(await profile({ leadDays: 60 })); assert.match((await sign(ann, id)).r.error, /check this date/); ok(await profile({ blocked: [inDays(53)] })); assert.match((await sign(ann, id)).r.error, /check this date/); for (const o of [{ pickup: false }, { openFrom: '12:00' }]) { ok(await profile(o)); assert.match((await sign(ann, id)).r.error, /check this date/); } ok(await profile()); await sql`update menus set hidden = true where id = ${cookies}`; assert.match((await sign(ann, id)).r.error, /check this date/); await sql`update menus set hidden = false where id = ${cookies}`; ok((await sign(ann, id)).r);
   ok(await profile({ leadDays: 60 })); const t = await totals(ann, id); assert.match((await ann.act('sent', { id, kind: 'deposit', amount: t.dep, method: 'Zelle' })).error, /check this date/); ok(await b.act('sendq', { id, q: {} })); ok((await sign(ann, id)).r, 'the baker looked at it'); ok(await ann.act('sent', { id, kind: 'deposit', amount: t.dep, method: 'Zelle' })); ok(await profile());
 });
 test('an order passed on uses the new baker’s tax area and ways to get it', async () => {
@@ -108,3 +108,7 @@ test('a tick or a swap covers only what it was given for', async () => {
   assert.match((await b.act('sendq', { id, q: { items: [...more, { id: '', n: 'Fish pie', q: 1, p: 20, x: 1 }] }, alOk: 'x', alFor: [] })).error, /allergen/);
 });
 test('catering always brings the food', async () => { const c = await kitchen('cat2', { services: ['event'], eventFrom: 30, eventMin: 100 }); const e = ask(c, { service: 'event', menuId: '', food: 'host', date: inDays(56) }); ok(await ann.act('book', e)); assert.equal((await row(e.id)).food, 'chef'); });
+test('a swap note does not cover what a recipe gains later', async () => {
+  const c = await kitchen('rex', { orderMin: 0 }), save = ing => c.act('recipe', { id: c.recipe, name: 'Biscuit pie', course: 'Main', serves: 4, allergens: [], steps: '', ing: ing.map(n => ({ q: 1, u: 'cup', n, a: 'Other', c: 1 })) }); ok(await save(['flour', 'butter'])); const a = ask(c, { allergies: ['milk', 'peanuts'], date: inDays(57) }); ok(await ann.act('book', a));
+  assert.ok((await c.act('sendq', { id: a.id, q: {} })).error); ok(await c.act('sendq', { id: a.id, q: {}, alOk: 'Oil crust, no dairy' })); ok(await c.act('sendq', { id: a.id, q: { price: 120 } })); assert.equal((await row(a.id)).al_ok, 'Oil crust, no dairy'); ok(await save(['flour', 'butter', 'peanut butter'])); assert.match((await c.act('sendq', { id: a.id, q: {} })).error, /allergen/); ok(await c.act('sendq', { id: a.id, q: {}, alOk: 'Oil crust, no nuts' }));
+});
