@@ -7,7 +7,7 @@ export async function mails(to, since = 0) { const x = await (await fetch(`${MAI
 export async function code(to, since) { for (let i = 0; i < 40; i++) { for (const m of await mails(to, since)) { const x = m.Subject.match(/\b\d{6}\b/) || (await (await fetch(`${MAIL}/api/v1/message/${m.ID}`)).json()).Text.match(/\b\d{6}\b/); if (x) return x[0]; } await new Promise(r => setTimeout(r, 150)); } throw Error('No code for ' + to); }
 /** A signed-in browser. Problems the page reports are collected in ctx.bad. */
 export async function person(browser, email, o = {}) {
-  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, ...o }), p = await c.newPage(), bad = [];
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, ...o }), p = await c.newPage(), bad = []; c.setDefaultTimeout(6000);
   p.on('pageerror', e => bad.push(p.url() + ' ' + e.message)); p.on('console', m => { if (m.type() === 'error') bad.push(p.url() + ' ' + m.text()); });
   if (email) { const t = Date.now() - 1000; await p.goto(BASE + '/signin'); await ready(p); await p.fill('#si_email', email); await p.click('main form .btn'); await p.waitForSelector('#si_code'); await p.fill('#si_code', await code(email, t)); await Promise.all([p.waitForURL(u => !u.pathname.startsWith('/signin')), p.click('main form .btn')]); await ready(p); }
   return { c, p, bad };

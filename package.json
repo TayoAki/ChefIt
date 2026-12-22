@@ -3,7 +3,14 @@
   "version": "1.0.0",
   "description": "Private chef bookings",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "astro dev",
+    "build": "astro build",
+    "start": "node --env-file=.env dist/server/entry.mjs",
+    "db": "supabase start",
+    "seed": "node --env-file=.env scripts/seed.mjs",
+    "check": "tsc --noEmit -p .",
+    "test": "npm run check && node --test tests/unit/maths.test.mjs",
+    "test:all": "npm run check && scripts/test-all.sh"
   },
   "repository": {
     "type": "git",
@@ -14,11 +21,9 @@
   },
   "homepage": "https://github.com/TayoAki/ChefIt#readme",
   "devDependencies": {
-    "@astrojs/check": "^0.9.12",
     "@types/node": "^26.6.12",
     "supabase": "^3.7.0",
-    "typescript": "^6.0.3",
-    "vitest": "^5.1.2"
+    "typescript": "^6.0.3"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
@@ -32,5 +37,9 @@
     "postgres": "^4.3.0",
     "stripe": "^23.4.0"
   },
-  "type": "module"
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  }
 }
