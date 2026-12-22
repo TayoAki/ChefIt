@@ -38,14 +38,19 @@ export async function askPhone(tx: Tx, user: string, raw: string, again = false)
   if (had && !again && Date.now() - had.sent_at.getTime() < 9 * 6e4) return 'sent';
   await tried(tx, [['phone:user:' + user, 5, 1440], ['phone:to:' + phone, 5, 1440]], 'That is a lot of codes for one day. Try texts again tomorrow.');
   const code = String(randomInt(100000, 1000000));
-  await tx`delete from phones where user_id = ${user} and verified_at is null`;
-  await tx`insert into phones (user_id, phone, code) values (${user}, ${phone}, ${hash(user, code)})`;
+  await tx`insert into phones (user_id, phone, code) values (${user}, ${phone}, ${hash(user, code)}) on conflict (user_id, phone) do update set code = excluded.code, tries = 0, sent_at = now()`;
   await tx`insert into outbox (channel, recipient, body, expires_at) values ('sms', ${phone}, ${`${code} is your Ladle code. It turns on texts about your bookings. If you did not ask for it, ignore this.`}, now() + interval '10 minutes')`;
   return 'sent';
 }
+/** A number this person wants texts on, as a client or as a chef, that they have not proved is theirs yet. */
+export async function unproved(tx: Tx | ReturnType<typeof sql>, user: string) {
+  const want = [...await tx`select p.phone from chef_private p join chefs c on c.id = p.chef_id where c.user_id = ${user} and p.sms_ok`, ...await tx`select phone from profiles where user_id = ${user} and sms_ok`].map(r => e164(r.phone)).filter(Boolean); if (!want.length) return '';
+  const rows = await tx`select phone, verified_at, sent_at from phones where user_id = ${user} and phone = any (${want})`, open = want.filter(x => !rows.find(r => r.phone === x)?.verified_at);
+  const age = (x: string) => rows.find(r => r.phone === x)?.sent_at.getTime() || 0; return open.sort((a, b) => age(b) - age(a))[0] || '';
+}
 export async function provePhone(tx: Tx, user: string, code: string): Promise<string> {
-  const [p] = await tx`update phones set tries = tries + 1 where user_id = ${user} and verified_at is null returning *`;
-  if (!p) return 'That number is already confirmed.'; if (p.tries > 5 || Date.now() - p.sent_at.getTime() > 10 * 6e4) return 'That code has run out. Ask for a new one.';
+  const phone = await unproved(tx, user); if (!phone) return 'That number is already confirmed.';
+  const [p] = await tx`update phones set tries = tries + 1 where user_id = ${user} and phone = ${phone} returning *`; if (!p) return 'Ask for a new code first.'; if (p.tries > 5 || Date.now() - p.sent_at.getTime() > 10 * 6e4) return 'That code has run out. Ask for a new one.';
   if (p.code !== hash(user, code)) return 'That code did not work. Check it, or ask for a new one.';
   await tx`update phones set verified_at = now(), code = '' where user_id = ${user} and phone = ${p.phone}`; return '';
 }

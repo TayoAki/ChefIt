@@ -84,3 +84,33 @@ test('a chef who removes Ladle in Stripe stops taking cards and can connect agai
   const a = await link(e); assert.equal((await sql`select card from chef_pay where chef_id = ${e.chef}`)[0].card, true); await hook({ type: 'account.application.deauthorized', data: { object: { id: 'ca_x' } } }, a); assert.equal((await sql`select card from chef_pay where chef_id = ${e.chef}`)[0].card, false); assert.ok((await sql`select 1 from outbox where dedupe like ${'unlinked:' + e.chef + '%'}`).length); const b = await link(e); assert.ok(b && b !== a);
 });
 test('an alert that is too late to help is not sent', async () => { const key = 'late:' + uid(); await sql`insert into outbox (dedupe, channel, recipient, body, expires_at) values (${key}, 'sms', '+14045550123', 'On my way', now() - interval '1 minute')`; await fetch(BASE + '/api/cron', { headers: { authorization: 'Bearer ' + process.env.CRON_SECRET } }); assert.equal((await sql`select status from outbox where dedupe = ${key}`)[0].status, 'failed'); });
+
+/* The second look, at the fixes themselves. */
+const cron = () => fetch(BASE + '/api/cron?all', { headers: { authorization: 'Bearer ' + process.env.CRON_SECRET } });
+test('a refund on an account that is gone is handed to the chef', async () => {
+  const f = await kitchen('pam'), old = await link(f), { id, t } = await signed(ann, f, { date: inDays(44) }); await land2(old, id); await hook({ type: 'account.application.deauthorized', data: { object: { id: 'ca_x' } } }, old); await fakes('/__mode', { lost: [old] }); ok(await ann.act('cancel', { id, back: t.dep }));
+  const r = (await pays(id)).find(p => p.kind === 'refund'); assert.equal(r.status, 'pending'); assert.equal(r.stripe_intent, null); assert.equal((await sql`select 1 from outbox where dedupe like ${'byhand:' + r.id + '%'}`).length, 1); ok(await f.act('refunded', { id })); assert.equal((await pays(id)).find(p => p.kind === 'refund').status, 'received');
+});
+const land2 = async (account, id) => { const s = await card(id, 'deposit'), o = await fakes('/__paid', { id: s }); await hook({ type: 'checkout.session.completed', data: { object: o } }, account); assert.equal((await row(id)).status, 'booked'); };
+test('a plan that has started keeps its signed deal, but takes a new allergy', async () => {
+  const x = await signed(ann, c, { service: 'prep', menuId: c.prep, date: inDays(45), guests: 4, meals: 5, weeks: 4 }); ok(await c.act('rec', { id: x.id, kind: 'balance', amount: x.t.total, method: 'Cash' })); await sql`update chef_dates set date = date - 54 where booking_id = ${x.id}`; await sql`update bookings set date = ${inDays(-9)} where id = ${x.id}`;
+  let b = await row(x.id); assert.match((await edit(x.id, b, { guests: 5 })).error, /already started/); ok(await edit(x.id, b, { allergies: ['sesame'] })); b = await row(x.id); assert.equal(b.status, 'booked'); assert.deepEqual(b.allergies, ['sesame']); ok(await c.act('endplan', { id: x.id, weeks: 2 }));
+});
+test('money given back lowers profit, keeps the booking and does not stop the balance reminder', async () => {
+  const x = await booked(ann, c, { date: inDays(2) }); ok(await c.act('giveback', { id: x.id, amount: 100 })); let b = await row(x.id); ok(await edit(x.id, b, { time: '19:15' })); const t = await totals(ann, x.id); ok(await ann.act('approve', { id: x.id, name: 'Mia', allergies: true, total: t.total })); assert.equal((await row(x.id)).status, 'booked', 'not asked for the deposit again'); await cron(); assert.equal((await sql`select 1 from outbox where dedupe like ${'bal:' + x.id + '%:email'}`).length, 1);
+  const { withState, job } = await import('../../src/core/state.js'), { profit } = await import('../../src/core/maths.js'), p = withState((await c.page('/kitchen/jobs/' + x.id)).state, () => profit(job(x.id))); assert.ok(p.given > 90 && p.given < 100, String(p.given));
+});
+test('each refund sent by hand is announced, and only what is owed shows as owed', async () => {
+  const x = await booked(ann, c, { date: inDays(47) }); for (const amount of [20, 30]) { ok(await c.act('giveback', { id: x.id, amount })); const r = (await ann.page('/bookings/' + x.id)).state.d.jobs[x.id].refund; assert.equal(r.due, amount); ok(await c.act('refunded', { id: x.id })); } assert.equal((await sql`select 1 from outbox where dedupe like 'refunded:%:email' and recipient = ${ann.email}`).length, 2);
+});
+test('a tip refunded in Stripe does not lower the meal', async () => { const x = await booked(ann, c, { date: inDays(50) }); await sql`update bookings set date = ${today()} where id = ${x.id}`; ok(await c.act('done', { id: x.id })); const before = await totals(ann, x.id), o = await land(await card(x.id, 'tip', 50)); await hook({ type: 'charge.refunded', data: { object: { payment_intent: o.payment_intent, amount_refunded: 5000 } } }); const t = await totals(ann, x.id); assert.equal(t.due, before.due); assert.equal(t.tip, 0); });
+test('running out of phone codes does not lose the rest of the form', async () => {
+  const p = await person('quin'), phone = n => `404-55${tag.charCodeAt(0) % 10}-${1000 + n * 7 + Math.floor(Math.random() * 900)}`; let r; for (let i = 0; i < 6; i++) r = ok(await p.act('account', { name: 'Quin ' + i, phone: phone(i), sms: true })); assert.match(r.toast, /tomorrow/); assert.equal((await sql`select name from profiles where user_id = ${p.id}`)[0].name, 'Quin 5');
+  assert.ok((await p.page('/account')).state.confirm); ok(await p.act('phoneagain', { off: true })); assert.equal((await p.page('/account')).state.confirm, ''); assert.equal((await sql`select sms_ok from profiles where user_id = ${p.id}`)[0].sms_ok, false);
+});
+test('a swap note for one allergy does not cover the next one', async () => {
+  const x = await quoted(ann, c, { date: inDays(48) }); ok(await c.act('saveq', { id: x, q: {}, alOk: 'No dairy', blindOk: true })); ok(await edit(x, await row(x), { allergies: ['peanuts'] })); const [p] = await sql`select draft from booking_private where booking_id = ${x}`; assert.equal(p.draft.alOk, ''); assert.equal(p.draft.blindOk, false);
+});
+test('when the host buys the food, the quote does not bill or hold money for it', async () => {
+  const a = ask(c, { date: inDays(49) }); ok(await ann.act('book', a)); ok(await c.act('saveq', { id: a.id, q: { gmode: 'cost', gest: 900 } })); ok(await c.act('permit', { id: a.id, k: 'food', v: 'host' })); ok(await c.act('sendq', { id: a.id, q: { gmode: 'cost', gest: 900 } })); const b = await row(a.id), t = await totals(ann, a.id); assert.equal(b.food, 'host'); assert.equal(b.quote.gmode, 'in'); assert.equal(t.sub, 830); assert.equal(t.dep, Math.round(t.total * 40) / 100);
+});

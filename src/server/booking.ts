@@ -36,7 +36,7 @@ export const step = (tx: Tx, id: string, status: string) => tx`update bookings s
 /** Move Approved to Booked once the deposit is in. */
 export async function settle(tx: Tx, chefId: string, id: string) {
   const look = await see(tx, chefId, id), r = look(j => ({ status: j.status, c: calc(j), j }));
-  if (r.status !== 'approved' || cents(r.c.paid) < cents(r.c.dep)) return false;
+  if (r.status !== 'approved' || cents(r.c.held) < cents(r.c.dep)) return false;
   await step(tx, id, 'booked');
   const day = fd(r.j.date, { weekday: 'long', month: 'long', day: 'numeric' }), [b] = await tx`select client_id, client_name from bookings where id = ${id}`, [c] = await tx`select name from chefs where id = ${chefId}`, [a] = await tx`select id from agreements where booking_id = ${id} and not void`;
   await tellClient(tx, b, { key: `booked:${a?.id || id}`, subject: 'You are booked', text: `${c.name} has your deposit. ${day} is yours.`, path: '/bookings/' + id });

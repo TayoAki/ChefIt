@@ -164,6 +164,7 @@ document.addEventListener('change', e => {
   if (t.dataset.lab && t.checked) { t.checked = false; return A.sheet('label', t.dataset.lab); }
   if (t.dataset.ck) { const k = t.dataset.ck.split('|')[1]; (S.d.jobs[id].checks ||= {})[k] = t.checked; quiet('check', { id, k, on: t.checked }); return render(); }
   if (t.dataset.visit) return quiet('visit', { id, date: t.dataset.visit.split('|')[1], on: t.checked });
+  if (t.id === 'q_food') return run('saveq', quoteArgs(), () => clearF('q_'));
   if (t.id === 'jm') { clearF('q_'); delete S.f.jm; return run('menufor', { id, menuId: t.value }); }
   if (/^pm_/.test(t.id)) { const k = t.id.slice(3), x = t.value; delete S.f[t.id]; return run('permit', { id, k, v: x }); }
   if (t.dataset.re !== undefined || /^(b_(sv|menu)|a_sv)$/.test(t.dataset.g)) render(); else if (/^b_weeks$/.test(t.id)) render();

@@ -5,7 +5,7 @@ import { Oops, have, origin } from './env';
 import * as D from './data';
 import * as M from './map';
 import { lock, see, say, hold, free, step, settle, landed, giveBack, refundDue, end, isId } from './booking';
-import { tellChef, tellClient, tellOwner, e164, askPhone, provePhone, flushSoon } from './notify';
+import { tellChef, tellClient, tellOwner, e164, askPhone, provePhone, unproved, flushSoon } from './notify';
 import { checkout, closeSessions, connect, sendRefunds } from './stripe';
 import { checkLabels, readMenu } from './ai';
 import { withState } from '../core/state.js';
@@ -38,9 +38,10 @@ const boss = (c: Ctx) => { me(c); if (!c.owner) throw new Oops('Only the owner c
 /* ---------- small pieces ---------- */
 /** Someone ticked the box for texts. A new number has to be confirmed with a code first. */
 async function texts(tx: Tx, user: string, phone: string, on: boolean) {
-  if (!on || !have.sms()) { await tx`delete from phones where user_id = ${user} and verified_at is null`; return ''; }
-  const r = await askPhone(tx, user, phone); if (r === 'stop') throw new Oops('That number replied STOP. Text START to us from that phone to get texts again.');
-  return r === 'sent' ? ' Type the code we texted you to turn on texts.' : '';
+  if (!on || !have.sms()) return '';
+  // Too many codes for one day is no reason to lose the rest of what they saved.
+  const r = await askPhone(tx, user, phone).catch(e => { if (e instanceof Oops) return e.message; throw e; }); if (r === 'stop') throw new Oops('That number replied STOP. Text START to us from that phone to get texts again.');
+  return r === 'sent' ? ' Type the code we texted you to turn on texts.' : r === 'ok' ? '' : ' ' + r;
 }
 const chefName = async (tx: Tx, id: string) => (await tx`select name from chefs where id = ${id}`)[0].name as string;
 const patchPriv = async (tx: Tx, id: string, o: any) => { await tx`update booking_private set ${tx(o)} where booking_id = ${id}`; };
@@ -193,8 +194,10 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
   async phonecode(c, a) { const u = me(c), bad = await change(tx => provePhone(tx, u.id, str(a.code, 12).replace(/[^0-9]/g, ''))); if (bad) throw new Oops(bad); return { toast: 'Texts are on' }; },
   async phoneagain(c, a) {
-    const u = me(c); if (a.off) { await change(async tx => { await tx`delete from phones where user_id = ${u.id} and verified_at is null`; }); return { toast: 'No texts, then' }; }
-    await change(async tx => { const [p] = await tx`select phone from phones where user_id = ${u.id} and verified_at is null`; if (p) await askPhone(tx, u.id, p.phone, true); }); return { toast: 'New code sent' };
+    const u = me(c); if (a.off) { await change(async tx => { const phone = await unproved(tx, u.id), digits = phone.slice(-10); if (!phone) return;
+      await tx`update profiles set sms_ok = false where user_id = ${u.id} and right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = ${digits}`; await tx`update chef_private p set sms_ok = false from chefs c where c.id = p.chef_id and c.user_id = ${u.id} and right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 10) = ${digits}`;
+      await tx`delete from phones where user_id = ${u.id} and phone = ${phone}`; }); return { toast: 'No texts, then' }; }
+    await change(async tx => { const phone = await unproved(tx, u.id); if (phone && await askPhone(tx, u.id, phone, true) === 'stop') throw new Oops('That number replied STOP. Text START to us from that phone to get texts again.'); }); return { toast: 'New code sent' };
   },
 
   /* both */
@@ -271,8 +274,14 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
       const less = b.allergies.some((y: string) => !x.allergies.includes(y)) || (!!b.other && b.other !== x.other) || (b.severe && !x.severe), more = x.allergies.some((y: string) => !b.allergies.includes(y)) || (!!x.other && b.other !== x.other) || (x.severe && !b.severe);
       const deal = moved || ['guests', 'meals', 'weeks', 'area'].some(k => b[k] !== x[k]) || String(b.time).slice(0, 5) !== x.time;
       if (moved && x.date < today()) throw new Oops('Pick a date from today on.');
+      // Once cooking has begun the client can no longer sign a new version, so the deal stays as signed.
+      const begun = b.date < today() && (b.status === 'booked' || (!moved && ['quoted', 'approved'].includes(b.status)));
+      if (begun && (deal || less)) throw new Oops(b.status !== 'booked' ? 'The date has passed. Pick a new one first.' : `This has already started, so you can only add allergies or fix the address.${prep ? ' To stop early, end the plan under Money.' : ' To change what they pay, use Money.'}`);
       await tx`update bookings set ${tx(x)} where id = ${b.id}`; await patchPriv(tx, b.id, { miles: a.miles === '' || a.miles == null ? null : num(a.miles, 0, 1000, 'Miles') });
+      // A swap note written for the old list says nothing about a new allergy.
+      if (more) await tx`update booking_private set draft = draft || '{"alOk": "", "blindOk": false}'::jsonb where booking_id = ${b.id} and draft is not null`;
       const live = ['quoted', 'approved', 'booked'].includes(b.status), listed = (y: any) => list([...y.allergies, y.other].filter(Boolean)) || 'none', nm = await chefName(tx, id);
+      if (!live && more) { await tx`update bookings set al_ok = '' where id = ${b.id}`; await patchPriv(tx, b.id, { blind_ok: false }); }
       if (!live || !(deal || less || more || b.address !== x.address)) return;
       const news = (y: any) => `${same([y.allergies, y.other, y.severe], [b.allergies, b.other, b.severe]) ? '' : ` Allergies on file: ${listed(y)}${y.severe ? ', severe' : ''}.`}${b.address === x.address ? '' : ` Address: ${x.address || 'none'}.`}`;
       const look = await see(tx, id, b.id), r = look(j => {
@@ -286,7 +295,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
         const safe = { ...Object.fromEntries(KEEP.map(k => [k, b[k]])), allergies: AL.filter(y => b.allergies.includes(y) || x.allergies.includes(y)), other: !b.other || x.other.includes(b.other) ? x.other : [b.other, x.other].filter(Boolean).join(', ').slice(0, 300), severe: b.severe || x.severe, al_ok: r.fresh ? '' : b.al_ok };
         await tx`update bookings set ${tx(safe)} where id = ${b.id}`; if (more) await patchPriv(tx, b.id, { blind_ok: false });
         const t = `I updated your booking.${news(safe)} I will adjust the menu and send it to you.`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: `food:${b.id}:${Date.now()}`, subject: `${nm} updated your booking`, text: t, path: '/bookings/' + b.id });
-        note = `Allergies saved. The menu clashes with them, so fix it on the Quote tab and send it again.${deal || less ? ' Your other changes wait until then.' : ''}`; return;
+        note = `Allergies saved. The menu clashes with them, ${begun ? 'so change what you cook and message the client.' : 'so fix it on the Quote tab and send it again.'}${deal || less ? ' Your other changes were not saved. Enter them again after that.' : ''}`; return;
       }
       if (!(deal || less)) { const t = `I updated your booking.${news(x)}`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: `food:${b.id}:${Date.now()}`, subject: `${nm} updated your booking`, text: `${t} Message me if that is not right.`, path: '/bookings/' + b.id }); note = 'Saved. The client was told.'; return; }
       if (r.miss) throw new Oops(`The sales tax rate for ${fd(r.miss)} is not confirmed yet, so this change has to wait.`);
@@ -303,7 +312,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
   async permit(c, a) {
     const id = cook(c), ok: any = { food: ['chef', 'host'], gear: ['chef', 'host'], cook: ['home', 'away'] }; if (!ok[a.k]?.includes(a.v)) throw new Oops('Pick one from the list.');
-    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (a.k === 'food' && ['quoted', 'approved', 'booked', 'done'].includes(b.status)) throw new Oops('Who buys the groceries is part of the quote. Change it on the Quote tab, then send the quote again.'); await tx`update bookings set ${tx({ [a.k]: a.v })} where id = ${b.id}`; });
+    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (a.k === 'food' && ['quoted', 'approved', 'booked', 'done'].includes(b.status)) throw new Oops('Who buys the groceries is part of the quote. Change it on the Quote tab, then send the quote again.'); await tx`update bookings set ${tx({ [a.k]: a.v })} where id = ${b.id}`; if (a.k === 'food') await tx`update booking_private set draft = draft || ${tx.json({ food: a.v })} where booking_id = ${b.id} and draft is not null`; });
   },
   async hand(c, a) {
     const id = cook(c); let to = '';
@@ -362,7 +371,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => {
       const b = await lock(tx, a.id, { chef: id }), [p] = isId(a.pay) ? await tx`update payments p set status = 'failed' where id = ${a.pay} and booking_id = ${b.id} and status = 'received' and stripe_session is null and kind <> 'refund' and not exists (select 1 from payments r where r.refund_of = p.id and r.status <> 'failed') returning *` : [];
       if (!p) throw new Oops('This payment cannot be undone, because part of it was already given back.');
-      const c0 = (await see(tx, id, b.id))(j => calc(j)); if (b.status === 'booked' && cents(c0.paid) < cents(c0.dep)) await step(tx, b.id, 'approved');
+      const c0 = (await see(tx, id, b.id))(j => calc(j)); if (b.status === 'booked' && cents(c0.held) < cents(c0.dep)) await step(tx, b.id, 'approved');
       const t = `The ${m(p.cents / 100)} by ${p.method} was marked as received by mistake, so I took it off.`; await say(tx, b.id, 'chef', t);
       await tellClient(tx, b, { key: 'unrec:' + p.id, subject: 'A payment was corrected', text: t, path: '/bookings/' + b.id });
     });
@@ -400,7 +409,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   async paylink(c, a) { const id = cook(c), u = https(a.link); await change(async tx => { await lock(tx, a.id, { chef: id }); await tx`update bookings set pay_link = ${u} where id = ${a.id}`; }); return { toast: 'Link saved' }; },
   async refunded(c, a) {
     const id = cook(c);
-    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const rs = await tx`update payments set status = 'received', settled_at = now() where booking_id = ${b.id} and kind = 'refund' and status = 'pending' and stripe_intent is null returning cents`; if (!rs.length) throw new Oops('There is no refund to mark.'); const t = `I sent your ${m(rs.reduce((x, r) => x + r.cents, 0) / 100)} back.`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: 'refunded:' + b.id, subject: 'Your refund was sent', text: t, path: '/bookings/' + b.id }); });
+    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const rs = await tx`update payments set status = 'received', settled_at = now() where booking_id = ${b.id} and kind = 'refund' and status = 'pending' and stripe_intent is null returning id, cents`; if (!rs.length) throw new Oops('There is no refund to mark.'); const t = `I sent your ${m(rs.reduce((x, r) => x + r.cents, 0) / 100)} back.`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: 'refunded:' + rs[0].id, subject: 'Your refund was sent', text: t, path: '/bookings/' + b.id }); });
     return { toast: 'Marked as refunded' };
   },
   async done(c, a) {
@@ -528,12 +537,12 @@ const TAKEN = new Set(['www', 'api', 'app', 'admin', 'owner', 'kitchen', 'mail',
 function owed(b: any, kind: string, c: any, amount: any) {
   if (kind === 'tip') { if (b.status !== 'done') throw new Oops('Tips open after the meal.'); const x = money(amount, 'The tip', 10000); if (x < 100) throw new Oops('The smallest tip is $1.'); return x; }
   if (kind === 'deposit' ? b.status !== 'approved' : !['booked', 'done'].includes(b.status)) throw new Oops('There is nothing to pay on this right now.');
-  const x = kind === 'deposit' ? cents(c.dep) - cents(c.paid) : cents(c.due); if (x < 50) throw new Oops('There is nothing left to pay.'); return x;
+  const x = kind === 'deposit' ? cents(c.dep) - cents(c.held) : cents(c.due); if (x < 50) throw new Oops('There is nothing left to pay.'); return x;
 }
 /** Save the chef's quote form as a draft only they can see. */
 async function keepDraft(tx: Tx, b: any, a: Args) {
   const look = await see(tx, b.chef_id, b.id);
-  const d = look(j => { const w: any = wip(j); return { menuId: w.menuId || '', food: pick(a.food, ['chef', 'host'], w.food), quote: quoteForm(a.q || {}, thaw(quote(w))), alOk: a.alOk === undefined ? j.draft?.alOk ?? j.alOk ?? '' : str(a.alOk, 500), blindOk: a.blindOk === undefined ? !!(j.draft?.blindOk ?? j.blindOk) : a.blindOk === true }; });
+  const d = look(j => { const w: any = wip(j); const food = pick(a.food, ['chef', 'host'], w.food); return { menuId: w.menuId || '', food, quote: { ...quoteForm(a.q || {}, thaw(quote(w))), ...(food === 'host' ? { gmode: 'in' } : {}) }, alOk: a.alOk === undefined ? j.draft?.alOk ?? j.alOk ?? '' : str(a.alOk, 500), blindOk: a.blindOk === undefined ? !!(j.draft?.blindOk ?? j.blindOk) : a.blindOk === true }; });
   await draftSave(tx, b.id, d); if (a.miles !== undefined && a.miles !== '') await patchPriv(tx, b.id, { miles: num(a.miles, 0, 1000, 'Miles') });
 }
 /** Public menus carry a copy of each dish's name and allergens. Refresh it when a recipe changes. */

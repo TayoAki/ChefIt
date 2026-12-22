@@ -35,8 +35,9 @@ export async function limit(tx: Tx | Sql, who: string, what: string, max: number
 export async function tried(tx: Tx | Sql, all: [string, number, number][], msg: string) {
   for (const [what, max, mins] of all) {
     const key = createHash('sha256').update(what).digest('hex');
-    await tx`insert into tries (key) values (${key})`;
+    const [mine] = await tx`insert into tries (key) values (${key}) returning ctid::text as at`;
     const [r] = await tx`select count(*)::int as n from tries where key = ${key} and at > now() - ${mins} * interval '1 minute'`;
-    if (r.n > max) throw new Oops(msg, 429);
+    // A refused try does not count, so waiting always helps.
+    if (r.n > max) { await tx`delete from tries where ctid = ${mine.at}::tid and key = ${key}`; throw new Oops(msg, 429); }
   }
 }

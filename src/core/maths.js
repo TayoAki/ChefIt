@@ -42,9 +42,9 @@ export function priceCents({ units, visits, price, min, travel = 0, helper = 0, 
 export function calc(j, q = quote(j)) {
   const vs = dates(j), k = vs.length, own = q.rate !== '' && q.rate != null, cost = q.gmode === 'cost';
   const rate = d => !q.taxOn ? 0 : own ? n(q.rate) : q.rates?.[d] ?? rateOn(j.area, d), miss = q.taxOn && !own && !q.rates ? vs.find(d => !rateFor(j.area, d).ok) || '' : '';
-  const x = priceCents({ units: units(j), visits: k, price: cents(q.price), min: cents(q.min), travel: cents(q.travel), helper: cents(q.helper), rush: cents(q.rush), discount: cents(q.discount), atCost: cost, groceries: cents(q.gest), trued: j.trued == null ? null : cents(j.trued), rates: vs.map(rate), depPct: n(q.depPct), cover: cents(q.cover ?? (cost ? q.gest : groEst(j))) });
+  const x = priceCents({ units: units(j), visits: k, price: cents(q.price), min: cents(q.min), travel: cents(q.travel), helper: cents(q.helper), rush: cents(q.rush), discount: cents(q.discount), atCost: cost, groceries: cents(q.gest), trued: j.trued == null ? null : cents(j.trued), rates: vs.map(rate), depPct: n(q.depPct), cover: j.food === 'host' ? 0 : cents(q.cover ?? (cost ? q.gest : groEst(j))) });
   const paid = pay(j, true), D = v => v / 100;
-  return { k, food: D(x.food), minHit: x.minHit, gro: D(x.groVisit), visit: D(x.visit), sub: D(x.sub), tax: D(x.tax), total: D(x.total), dep: q.dep ?? D(x.dep), bumped: x.bumped, paid, pend: pay(j, false), due: r2(D(x.total) - paid - n(j.credit)), tip: pay(j, true, true), r0: rate(vs[0]), r1: rate(vs.at(-1)), miss };
+  return { k, food: D(x.food), minHit: x.minHit, gro: D(x.groVisit), visit: D(x.visit), sub: D(x.sub), tax: D(x.tax), total: D(x.total), dep: q.dep ?? D(x.dep), bumped: x.bumped, paid, held: r2(paid + n(j.credit)), pend: pay(j, false), due: r2(D(x.total) - paid - n(j.credit)), tip: pay(j, true, true), r0: rate(vs[0]), r1: rate(vs.at(-1)), miss };
 }
 export const minsOf = j => { const c = chef(j.chefId)?.mins || {}, g = (k, d) => c[k] == null ? d : n(c[k]); return { shop: g('shop', 60), prep: isPrep(j) ? 0 : g('prep', 60), drive: g('drive', 40), cook: g('cook', 150), serve: isPrep(j) ? 0 : g('serve', 90), clean: g('clean', 45) }; };
 export const hoursOf = j => j.hours ? n(j.hours) : r2((Object.values(minsOf(j)).reduce((a, b) => a + b, 0) + minsOf(j).drive) / 60 * dates(j).length);
@@ -52,10 +52,11 @@ export const partsOf = j => all('receipts').flatMap(r => (r.parts || []).filter(
 export const feeOf = p => /card/i.test(p.method) ? n(p.amt) * .029 + .3 : /ACH/.test(p.method) ? Math.min(5, n(p.amt) * .008) : 0;
 export function profit(j, q = quote(j)) {
   const c = calc(j, q), real = j.status === 'done', ps = partsOf(j), gr = ps.filter(p => p.cat === 'Groceries').reduce((a, p) => a + p.amt, 0), ot = ps.filter(p => p.cat !== 'Groceries').reduce((a, p) => a + p.amt, 0);
-  const est = q.gmode === 'cost' ? n(q.gest) * c.k : groEst(j) * c.k;
+  const est = j.food === 'host' ? 0 : q.gmode === 'cost' ? n(q.gest) * c.k : groEst(j) * c.k;
   const food = real && gr ? gr : Math.max(gr, est), other = real ? ot : Math.max(ot, n(q.helper) * c.k);
   const miles = n(j.miles) * 2 * c.k, drive = miles * n(chef(j.chefId)?.mileCost ?? .7), fees = (j.payments || []).filter(p => p.ok).reduce((a, p) => a + feeOf(p), 0);
-  const net = r2(c.sub + c.tip - food - other - drive - fees), meals = mealsOf(j), hw = hoursOf(j);
-  return { c, est: !(real && gr), food, other, drive, miles, fees, net, meals, per: meals ? net / meals : 0, hrs: hw, ph: hw ? net / hw : 0, noMi: j.miles === undefined || j.miles === '' || j.miles === null || n(j.miles) === 0, pct: c.sub ? food / c.sub * 100 : 0 };
+  const given = c.total ? r2(n(j.credit) * c.sub / c.total) : 0; // the part that was not sales tax
+  const net = r2(c.sub - given + c.tip - food - other - drive - fees), meals = mealsOf(j), hw = hoursOf(j);
+  return { c, est: !(real && gr), food, other, drive, miles, fees, given, net, meals, per: meals ? net / meals : 0, hrs: hw, ph: hw ? net / hw : 0, noMi: j.miles === undefined || j.miles === '' || j.miles === null || n(j.miles) === 0, pct: c.sub ? food / c.sub * 100 : 0 };
 }
 export function target(j, q) { const t = n(chef(j.chefId)?.target); if (!t || !units(j)) return 0; const p = profit(j, q), k = p.c.k; const need = (t * p.hrs + p.food + p.other + p.drive - n(q.rush) + n(q.discount)) / k - n(q.travel) - n(q.helper) - (q.gmode === 'cost' ? n(q.gest) : 0); return Math.ceil(Math.max(0, need) / units(j)); }

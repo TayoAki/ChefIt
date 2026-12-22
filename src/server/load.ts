@@ -1,6 +1,7 @@
 /** Works out what one address shows: which screen, whose records, and what the browser tab says. */
 import { asUser, sql } from './db';
 import { isId } from './booking';
+import { unproved } from './notify';
 import type { Ctx } from './context';
 import { env, have, origin, siteHost } from './env';
 import * as D from './data';
@@ -17,8 +18,7 @@ const MARKET = 'Private chefs for your table in Atlanta. Browse menus, book a di
 export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Promise<Page> {
   const hit = match(path, ctx.site?.id), [view, arg] = hit || ['gone', ''], side = SIDE(view), user = ctx.user;
   const home = ctx.main ? '' : origin();
-  const [ask] = user && have.sms() ? await sql()`select phone from phones where user_id = ${user.id} and verified_at is null order by sent_at desc limit 1` : [];
-  const base = { confirm: ask?.phone || '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost() } };
+  const base = { confirm: user && have.sms() ? await unproved(sql(), user.id) : '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost() } };
   const page = (o: Partial<Page> & { d?: any; more?: any }): Page => ({ view, id: arg, title: 'Ladle', desc: MARKET, image: '/img/spread-l.webp', state: { ...base, ...o.more, d: o.d || {} }, ...o });
   const gone = () => page({ view: 'gone', id: '', title: 'Not found', status: 404 });
   const signin = () => page({ view: 'signin', id: path + (q.size ? '?' + q : ''), title: 'Sign in' });

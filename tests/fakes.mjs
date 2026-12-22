@@ -1,7 +1,7 @@
 /* Local stand-ins for Stripe, Claude and Twilio, so tests never reach a real account.
    Stripe calls that create something are first checked by Stripe's own mock (docker stripe/stripe-mock) when it is running, so a wrong parameter fails here too. */
 import http from 'node:http';
-const MOCK = process.env.STRIPE_MOCK || 'http://127.0.0.1:12111', log = [], things = new Map(), keys = new Map(); let k = 0, mode = {};
+const MOCK = process.env.STRIPE_MOCK || 'http://127.0.0.1:12111', log = [], things = new Map(), keys = new Map(); const no = new Set(); let k = 0, mode = {};
 const id = p => `${p}_${Date.now().toString(36)}${(++k).toString(36)}`;
 const DRAFT = { name: 'Winter citrus supper', desc: 'Bright plates for a cold night.', dishes: [
   { name: 'Citrus and fennel salad', course: 'Starter', steps: 'Slice and dress.', ing: [{ q: 2, u: 'each', n: 'fennel', a: 'Produce', c: 5 }, { q: 4, u: 'each', n: 'oranges', a: 'Produce', c: 4 }] },
@@ -11,11 +11,12 @@ async function stripe(q, r, path, body) {
   const acct = q.headers['stripe-account'] || '', ik = q.headers['idempotency-key'];
   if (q.method === 'POST') {
     if (ik && keys.has(ik)) return send(r, 200, keys.get(ik));
+    if (acct && (mode.lost || []).includes(acct)) return send(r, 403, { error: { type: 'invalid_request_error', code: 'account_invalid', message: 'No access to that account' } });
     let base = {}; try { const x = await fetch(MOCK + path, { method: 'POST', headers: { authorization: 'Bearer sk_test_123', 'content-type': 'application/x-www-form-urlencoded', ...(acct ? { 'stripe-account': acct } : {}) }, body }); base = await x.json(); if (!x.ok && !/expire/.test(path)) return send(r, x.status, base); } catch { base = {}; }
     const f = Object.fromEntries(new URLSearchParams(body)), meta = Object.fromEntries(Object.entries(f).filter(([a]) => a.startsWith('metadata[')).map(([a, b]) => [a.slice(9, -1), b])); let o;
     if (path === '/v1/checkout/sessions') { const s = id('cs_test'); o = { ...base, id: s, object: 'checkout.session', status: 'open', payment_status: 'unpaid', amount_total: +f['line_items[0][price_data][unit_amount]'], metadata: meta, payment_intent: null, success_url: f.success_url, cancel_url: f.cancel_url, url: 'http://127.0.0.1:4400/pay/' + s, acct }; }
     else if (/\/expire$/.test(path)) { o = things.get(path.split('/')[4]); if (!o) return send(r, 404, { error: { message: 'No such session' } }); o.status = 'expired'; }
-    else if (path === '/v1/refunds') { if (mode.refund) return send(r, 400, { error: { type: 'invalid_request_error', message: 'Insufficient funds' } }); o = { id: id('re'), object: 'refund', status: 'succeeded', amount: +f.amount, payment_intent: f.payment_intent }; }
+    else if (path === '/v1/refunds') { if (no.has(ik) || mode.refund) { no.add(ik); return send(r, 400, { error: { type: 'invalid_request_error', message: 'Insufficient funds' } }); } /* like Stripe, the same key gets the same answer again */ o = { id: id('re'), object: 'refund', status: 'succeeded', amount: +f.amount, payment_intent: f.payment_intent }; }
     else if (path === '/v1/accounts') o = { ...base, id: id('acct'), object: 'account', charges_enabled: true, details_submitted: true, metadata: meta };
     else if (path === '/v1/account_links') o = { object: 'account_link', url: f.return_url };
     else return send(r, 404, { error: { message: 'Not faked: ' + path } });

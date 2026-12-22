@@ -31,8 +31,9 @@ test('prices, profit, allergies and groceries match the prototype on 3,000 rando
     const j = make(i), d = { ...sample, jobs: { t: j } }; P.S.d = structuredClone(d); if ('tax' in P.S) P.S.tax = structuredClone(RATE);
     const a = plain({ c: P.calc({ id: 't', ...j }), p: P.profit({ id: 't', ...j }), r: P.risks({ id: 't', ...j }), g: P.groceries({ id: 't', ...j }), b: P.owedBack({ id: 't', ...j }, 'client') });
     const b = plain(withState({ d, tax: RATE, me: 'nia' }, () => { const x = { id: 't', ...j }; return { c: M.calc(x), p: M.profit(x), r: F.risks(x), g: F.groceries(x), b: M.owedBack(x, 'client') }; }));
-    for (const k of ['sub', 'tax', 'total', 'dep', 'paid', 'due', 'pend', 'tip']) assert.ok(Math.abs((a.c[k] ?? 0) - (b.c[k] ?? 0)) < .0101, `${k}: prototype ${a.c[k]}, now ${b.c[k]} for ${JSON.stringify(j)}`);
-    assert.ok(Math.abs(a.p.net - b.p.net) < .02, `net ${a.p.net} ${b.p.net}`); assert.ok(Math.abs(a.b - b.b) < .0101);
+    for (const k of ['sub', 'tax', 'total', ...(j.food === 'host' ? [] : ['dep']), 'paid', 'due', 'pend', 'tip']) assert.ok(Math.abs((a.c[k] ?? 0) - (b.c[k] ?? 0)) < .0101, `${k}: prototype ${a.c[k]}, now ${b.c[k]} for ${JSON.stringify(j)}`);
+    // The prototype still counted the chef's grocery cost when the host buys the food.
+    if (j.food !== 'host') { assert.ok(Math.abs(a.p.net - b.p.net) < .02, `net ${a.p.net} ${b.p.net}`); assert.ok(Math.abs(a.b - b.b) < .0101); }
     const key = x => [x.dish, x.a, x.ing].join('|').toLowerCase();
     assert.deepEqual(b.r.clash.map(key).sort(), a.r.clash.map(key).sort()); assert.deepEqual(b.r.may.map(x => x.k).sort(), a.r.may.map(x => x.k).sort());
     assert.deepEqual(b.g.map(x => [x.k, r2(x.q)]).sort(), a.g.map(x => [x.k, r2(x.q)]).sort());

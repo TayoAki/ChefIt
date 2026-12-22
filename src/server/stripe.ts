@@ -32,11 +32,13 @@ export async function syncAccount(account: string, a?: Stripe.Account) {
 /** The chef removed Ladle inside Stripe. Stop offering cards, and let them send any refund still owed by hand. */
 export async function dropAccount(account: string) {
   if (account) await change(async tx => {
-    const [x] = await tx`update chef_private set stripe_account = null, stripe_ready = false, stripe_no = stripe_no + 1 where stripe_account = ${account} returning chef_id, stripe_no`; if (!x) return;
-    await tx`update chef_pay set card = false where chef_id = ${x.chef_id}`;
+    const [x] = await tx`update chef_private set stripe_account = null, stripe_ready = false, stripe_no = stripe_no + 1 where stripe_account = ${account} returning chef_id, stripe_no`;
     await tx`update payments set status = 'failed' where stripe_account = ${account} and status = 'open'`;
-    const owed = await tx`update payments set stripe_intent = null where stripe_account = ${account} and kind = 'refund' and status = 'pending' and stripe_refund is null returning id`;
-    await tellChef(tx, x.chef_id, { key: `unlinked:${x.chef_id}:${x.stripe_no}`, subject: 'Stripe is disconnected', text: `Clients cannot pay you by card until you connect Stripe again.${owed.length ? ' You also owe a refund that Ladle can no longer send. Open the job and send it yourself.' : ''}`, path: '/kitchen/profile' });
+    const owed = await tx`update payments set stripe_intent = null where stripe_account = ${account} and kind = 'refund' and status = 'pending' and stripe_refund is null returning id, chef_id, booking_id, cents`;
+    for (const r of owed) await tellChef(tx, r.chef_id, { key: 'byhand:' + r.id, subject: 'Send a refund yourself', text: `Ladle can no longer send ${m(r.cents / 100)} back through Stripe, because that Stripe account is disconnected. Send it another way, then mark it as sent.`, path: `/kitchen/jobs/${r.booking_id}?tab=profit` });
+    if (!x) return; // an older account, already replaced
+    await tx`update chef_pay set card = false where chef_id = ${x.chef_id}`;
+    await tellChef(tx, x.chef_id, { key: `unlinked:${x.chef_id}:${x.stripe_no}`, subject: 'Stripe is disconnected', text: `Clients cannot pay you by card until you connect Stripe again.`, path: '/kitchen/profile' });
   });
 }
 const lost = (e: any) => e?.code === 'account_invalid' || e?.type === 'StripePermissionError';
@@ -96,14 +98,16 @@ export async function sessionDone(s: Stripe.Checkout.Session, account: string, f
 /** Send card refunds that are due. The payment id keeps a repeat from refunding twice. */
 export async function sendRefunds() {
   if (!env('STRIPE_SECRET_KEY')) return;
-  const due = await sql()`select r.*, p.stripe_account as acct from payments r join payments p on p.id = r.refund_of where r.kind = 'refund' and r.status = 'pending' and r.stripe_intent is not null and r.stripe_refund is null limit 20`;
+  const due = await sql()`select r.*, p.stripe_account as acct from payments r join payments p on p.id = r.refund_of where r.kind = 'refund' and r.status = 'pending' and r.stripe_intent is not null and r.stripe_refund is null order by r.tries, r.created_at limit 20`;
   for (const r of due) try {
-    const x = await stripe().refunds.create({ payment_intent: r.stripe_intent, amount: r.cents, metadata: { payment_id: r.id, booking_id: r.booking_id } }, { stripeAccount: r.acct, idempotencyKey: 'refund-' + r.id });
+    const x = await stripe().refunds.create({ payment_intent: r.stripe_intent, amount: r.cents, metadata: { payment_id: r.id, booking_id: r.booking_id } }, { stripeAccount: r.acct, idempotencyKey: `refund-${r.id}-${r.tries}` });
     await sql()`update payments set stripe_refund = ${x.id}, status = 'received', settled_at = now() where id = ${r.id}`;
     if (x.status === 'failed' || x.status === 'canceled') await bounced(x.id);
   } catch (e: any) {
     console.error('Refund not sent', r.id, e.message); if (lost(e)) { await dropAccount(r.acct); continue; }
-    await change(tx => tellChef(tx, r.chef_id, { key: 'refundfail:' + r.id, subject: 'A refund needs you', text: 'Stripe could not send a refund, often because the balance is too low. Ladle keeps trying each day. You can also refund it in Stripe.', path: '/kitchen/jobs/' + r.booking_id }));
+    // Only a clear "no" gets a new key. After a lost connection the same key makes sure it cannot go out twice.
+    if (e?.type === 'StripeInvalidRequestError') await sql()`update payments set tries = tries + 1 where id = ${r.id} and tries = ${r.tries}`;
+    await change(tx => tellChef(tx, r.chef_id, { key: 'refundfail:' + r.id, subject: 'A refund needs you', text: 'Stripe could not send a refund, often because the balance is too low. Ladle keeps trying. You can also refund it in Stripe.', path: '/kitchen/jobs/' + r.booking_id }));
   }
 }
 
@@ -140,6 +144,6 @@ async function outsideRefund(c: Stripe.Charge, account: string) {
     const extra = c.amount_refunded - sent; if (extra <= 0) return;
     const [owed] = await tx`select id from payments where refund_of = ${p.id} and status = 'pending' and cents = ${extra} limit 1`;
     if (owed) await tx`update payments set status = 'received', settled_at = now() where id = ${owed.id}`;
-    else await tx`insert into payments (booking_id, chef_id, kind, cents, method, status, refund_of, stripe_account, settled_at, credit) values (${p.booking_id}, ${p.chef_id}, 'refund', ${extra}, 'Refunded in Stripe', 'received', ${p.id}, ${account}, now(), ${p.stage === 'done'})`;
+    else await tx`insert into payments (booking_id, chef_id, kind, cents, method, status, refund_of, stripe_account, settled_at, credit) values (${p.booking_id}, ${p.chef_id}, 'refund', ${extra}, 'Refunded in Stripe', 'received', ${p.id}, ${account}, now(), ${p.stage === 'done' && p.kind !== 'tip'})`;
   });
 }
