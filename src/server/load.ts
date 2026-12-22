@@ -1,5 +1,6 @@
 /** Works out what one address shows: which screen, whose records, and what the browser tab says. */
 import { asUser, sql } from './db';
+import { isId } from './booking';
 import type { Ctx } from './context';
 import { env, have, origin, siteHost } from './env';
 import * as D from './data';
@@ -16,12 +17,20 @@ const MARKET = 'Private chefs for your table in Atlanta. Browse menus, book a di
 export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Promise<Page> {
   const hit = match(path, ctx.site?.id), [view, arg] = hit || ['gone', ''], side = SIDE(view), user = ctx.user;
   const home = ctx.main ? '' : origin();
-  const base = { user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost() } };
+  const [ask] = user && have.sms() ? await sql()`select phone from phones where user_id = ${user.id} and verified_at is null order by sent_at desc limit 1` : [];
+  const base = { confirm: ask?.phone || '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost() } };
   const page = (o: Partial<Page> & { d?: any; more?: any }): Page => ({ view, id: arg, title: 'Ladle', desc: MARKET, image: '/img/spread-l.webp', state: { ...base, ...o.more, d: o.d || {} }, ...o });
   const gone = () => page({ view: 'gone', id: '', title: 'Not found', status: 404 });
   const signin = () => page({ view: 'signin', id: path + (q.size ? '?' + q : ''), title: 'Sign in' });
 
   if (ctx.lost || !hit) return gone();
+  const rest = q.size ? '?' + q : '';
+  if (ctx.own && !(view === 'chef' && arg === ctx.site!.id) && !['terms', 'privacy'].includes(view)) return page({ go: origin(`${ctx.site!.slug}.${siteHost()}`) + path + rest });
+  // Another chef's page belongs on the main address; the same chef's page has a shorter one here.
+  if (ctx.site && ['chef', 'book'].includes(view) && arg !== ctx.site.id) {
+    if (arg === ctx.site.slug) return page({ go: (view === 'chef' ? '/' : '/book') + rest });
+    if (!ctx.main) return page({ go: home + path + rest }); base.site = null;
+  }
   if (side !== 'client' && !ctx.main) return page({ go: home + path + (q.size ? '?' + q : '') });
   if (['terms', 'privacy'].includes(view)) return page({ title: view === 'terms' ? 'Terms' : 'Privacy' });
   if (view === 'signin') return user ? page({ go: safeNext(q.get('next')) }) : page({ id: safeNext(q.get('next')), title: 'Sign in' });
@@ -38,29 +47,32 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
     if (view === 'book' && user) {
       const [p] = await tx`select name, phone, sms_ok from profiles where user_id = ${user.id}`; extra.profile = { name: p?.name || '', phone: p?.phone || '', sms: !!p?.sms_ok };
       const again = q.get('again');
-      if (again && /^[0-9a-f-]{36}$/.test(again)) { const [r] = await tx`select * from bookings where id = ${again} and client_id = ${user.id}`; if (r) extra.again = M.bookingOut(r); }
+      if (isId(again)) { const [r] = await tx`select * from bookings where id = ${again} and client_id = ${user.id}`; if (r) extra.again = M.bookingOut(r); }
     }
     const names = Object.values(d.menus).map((x: any) => x.name);
-    return page({ id, d, more: { tax, ...extra }, image, index: view === 'chef' && c.approved, title: view === 'chef' ? `${c.name}, private chef in Atlanta` : `Book ${c.name}`,
+    return page({ id, d, more: { tax, ...extra }, image, index: view === 'chef' && c.approved && !c.hidden, title: view === 'chef' ? `${c.name}, private chef in Atlanta` : `Book ${c.name}`,
       desc: `${c.tag || 'Private chef'}. ${names.length ? `Menus include ${list(names.slice(0, 3))}. ` : ''}Cooks in your kitchen in ${c.areas || 'Atlanta'}.` });
   });
 
   if (!user) return signin();
   if (side === 'owner') {
     if (!ctx.owner) return gone();
-    const rows = await sql()`select ${sql()(M.CHEF_COLS)} from chefs order by approved, created_at`, tax = await D.tax(sql() as any);
-    return page({ d: { chefs: Object.fromEntries(rows.map(r => [r.id, M.chefOut(r)])) }, more: { tax }, title: view === 'rates' ? 'Sales tax rates' : 'Owner' });
+    const rows = await sql()`select ${sql()(M.CHEF_COLS)} from chefs order by approved, created_at`, tax = await D.tax(sql() as any), rv = await sql()`select * from reviews where not removed order by created_at desc limit 40`;
+    return page({ d: { chefs: Object.fromEntries(rows.map(r => [r.id, M.chefOut(r)])), reviews: Object.fromEntries(rv.map(r => [r.booking_id, M.reviewOut(r)])) }, more: { tax }, title: view === 'rates' ? 'Sales tax rates' : 'Owner' });
   }
   if (view === 'account') return asUser(user, async tx => { const [p] = await tx`select name, phone, sms_ok from profiles where user_id = ${user.id}`; return page({ more: { profile: { name: p?.name || '', phone: p?.phone || '', sms: !!p?.sms_ok } }, title: 'Account' }); });
 
-  if (side === 'client') return asUser(user, async tx => {
-    const one = ['booking', 'chat'].includes(view) ? arg : undefined;
-    if (one && !/^[0-9a-f-]{36}$/.test(one)) return gone();
+  if (side === 'client') {
+    const one = ['booking', 'chat'].includes(view) ? arg : undefined; if (one && !isId(one)) return gone();
+    const p = await asUser(user, async tx => {
     const d: any = await D.clientSide(tx, user.id), tax = await D.tax(tx), j = one && d.jobs[one];
     if (one && !j) return gone();
-    if (j && !['new', 'declined', 'cancelled'].includes(j.status)) j.clash = await clashFor(one!, j);
     return page({ d, more: { tax }, title: j ? `${j.occasion || 'Your booking'}, ${fd(j.date)}` : view === 'messages' ? 'Messages' : 'Bookings' });
-  });
+    });
+    // After the read above has let go of its connection: holding one while asking for another can freeze the site.
+    const j = one && p.state.d.jobs?.[one]; if (j && !['new', 'declined', 'cancelled'].includes(j.status)) j.clash = await clashFor(one!, j);
+    return p;
+  }
 
   // The kitchen
   if (!ctx.chefId) return page({ view: 'profile', id: 'new', title: 'Set up your kitchen' });

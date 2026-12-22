@@ -57,7 +57,7 @@ export async function kitchen(tx: Tx, chefId: string, one?: string) {
   const priv = group(await tx`select * from booking_private where booking_id in ${tx(ids)}`, 'booking_id');
   const pays = group(await tx`select * from payments where booking_id in ${tx(ids)} order by created_at`, 'booking_id');
   const signed = group(await tx`select ${tx(AGREE)} from agreements where booking_id in ${tx(ids)} and not void order by signed_at desc`, 'booking_id');
-  const messages = one ? [] : await tx`select * from messages where booking_id in ${tx(ids)}`;
+  const messages = one ? [] : await tx`select * from messages where booking_id in ${tx(ids)} and chef_id = ${chefId}`;
   const receipts = await tx`select * from receipts where chef_id = ${chefId} and deleted_at is null`;
   const reviews = await tx`select * from reviews where chef_id = ${chefId}`;
   const jobs = Object.fromEntries(js.filter(r => one || !priv[r.id]?.[0]?.archived).map(r => [r.id, M.bookingOut(r, { priv: priv[r.id]?.[0], pays: pays[r.id], signed: signed[r.id]?.[0] })]));

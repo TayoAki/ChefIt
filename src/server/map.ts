@@ -24,14 +24,15 @@ export const reviewOut = (r: any) => ({ chefId: r.chef_id, stars: r.stars, text:
 export const taxOut = (rows: any[]) => Object.values(rows.reduce((o: any, r) => { (o[r.from_date + r.to_date] ||= { from: r.from_date, to: r.to_date, r: {} }).r[r.area] = r.rate; return o; }, {}));
 
 export function bookingOut(r: any, o: { priv?: any; pays?: any[]; signed?: any } = {}) {
-  const p = o.priv, pays = o.pays || [], back = pays.filter(x => x.kind === 'refund' && x.status !== 'failed');
+  const p = o.priv, pays = o.pays || [], sent = (id: string) => pays.filter(x => x.refund_of === id && x.status !== 'failed').reduce((a, x) => a + x.cents, 0) / 100, back = pays.filter(x => x.kind === 'refund' && x.status !== 'failed');
   return {
     chefId: r.chef_id, service: r.service, date: r.date, time: r.time.slice(0, 5), guests: r.guests, meals: r.meals, weeks: r.weeks, occasion: r.occasion, budget: r.budget_cents / 100,
     menuId: r.menu_id || '', allergies: r.allergies, other: r.other, severe: r.severe, diet: r.diet, equip: r.equip, food: r.food, gear: r.gear, cook: r.cook, address: r.address, area: r.area, notes: r.notes,
     client: { name: r.client_name, email: r.client_email, phone: r.client_phone }, status: r.status, createdAt: atl(r.created_at),
     quote: quoteOut(r.quote), trued: d(r.trued_cents), alOk: r.al_ok, change: r.change, payLink: r.pay_link, cancelled: r.cancelled_by ? { by: r.cancelled_by, at: atl(r.cancelled_at) } : null,
     signed: o.signed ? { name: o.signed.name, at: atl(o.signed.signed_at), terms: o.signed.terms, total: o.signed.total_cents / 100 } : null,
-    payments: pays.filter(x => x.kind !== 'refund' && ['pending', 'received'].includes(x.status)).map(x => ({ id: x.id, kind: x.kind, amt: x.cents / 100, method: x.method, at: atl(x.settled_at || x.created_at), ok: x.status === 'received', card: !!x.stripe_session })),
+    payments: pays.filter(x => x.kind !== 'refund' && ['pending', 'received'].includes(x.status)).map(x => ({ id: x.id, kind: x.kind, amt: x.cents / 100, method: x.method, at: atl(x.settled_at || x.created_at), ok: x.status === 'received', card: !!x.stripe_session, ...(sent(x.id) ? { back: sent(x.id) } : {}) })),
+    credit: back.filter(x => x.credit).reduce((a, x) => a + x.cents, 0) / 100,
     refund: back.length ? { amt: back.reduce((a, x) => a + x.cents, 0) / 100, done: back.every(x => x.status === 'received'), manual: back.filter(x => x.status !== 'received' && !x.stripe_intent).reduce((a, x) => a + x.cents, 0) / 100 } : null,
     ...(p ? { miles: p.miles ?? '', hours: p.hours, draft: p.draft ? { ...p.draft, quote: quoteOut(p.draft.quote) } : null, labels: p.labels, checks: p.checks, aiFlags: p.ai_flags, aiChecked: p.ai_checked ? atl(p.ai_checked) : '', blindOk: p.draft?.blindOk ?? p.blind_ok, visits: p.visits, rebooked: p.rebooked, archived: p.archived } : {}),
   };

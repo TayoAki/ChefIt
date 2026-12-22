@@ -12,6 +12,7 @@ export const POST: APIRoute = async ({ request }) => {
   if (got.length !== want.length || !timingSafeEqual(got, want)) return new Response('Bad signature', { status: 403 });
   const on = f.OptOutType === 'START' || START.test(f.Body || ''), off = f.OptOutType === 'STOP' || STOP.test(f.Body || ''), phone = e164(f.From);
   if (phone && (on || off)) {
+    if (off) await sql()`insert into sms_stop (phone) values (${phone}) on conflict do nothing`; else await sql()`delete from sms_stop where phone = ${phone}`;
     const bare = phone.replace(/^\+1/, '');
     await sql()`update profiles set sms_ok = ${on}, sms_at = now() where right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = ${bare}`;
     await sql()`update chef_private set sms_ok = ${on} where right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = ${bare}`;

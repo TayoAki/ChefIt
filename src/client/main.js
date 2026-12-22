@@ -23,14 +23,17 @@ function showSheet() {
   const x = sheetHtml(); if (!x) { S.sheet = null; if (d.open) d.close(); return; }
   set(d, `<button class="rnd" data-a="shut" aria-label="Close">${ico('x')}</button>${x}`); if (!d.open) d.showModal();
 }
+/** How to find the same control again after the screen is redrawn. */
+const mark = e => !e?.closest?.('#view,#tabs') ? '' : e.id ? '#' + CSS.escape(e.id) : e.type === 'radio' ? `input[name="${e.name}"][value="${CSS.escape(e.value)}"]` : !e.dataset.a ? '' : e.dataset.a.startsWith('cm:') ? `[data-a^="${e.dataset.a.split(':').slice(0, 2).join(':')}:"]` : `[data-a="${CSS.escape(e.dataset.a)}"]`;
 function render() {
-  const ae = document.activeElement, fid = ae?.id, sel = ae?.selectionStart, key = view + id + S.jt + S.bs, rails = [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].map(e => e.scrollLeft);
+  if (view === 'explore') try { sessionStorage.setItem('find', JSON.stringify(Object.fromEntries(Object.entries(S.f).filter(([k]) => k.startsWith('x_'))))); } catch {}
+  const ae = document.activeElement, fid = mark(ae), sel = ae?.selectionStart, key = view + id + S.jt + S.bs, rails = [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].map(e => e.scrollLeft);
   let p; try { p = draw(view, id); } catch (e) { console.error(e); p = { html: `<h1>This screen did not load</h1><p>${h(e.message)}</p>`, bar: '', tabs: '' }; }
   $('#view').innerHTML = p.html; dirty = false; set($('#bar'), p.bar); $('#tabs').hidden = !p.tabs; $('#tabs').innerHTML = p.tabs;
-  if (key === last) { [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].forEach((e, i) => { e.scrollLeft = rails[i] || 0; }); refocus(fid, sel); } else showTab();
+  if (key === last) { [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].forEach((e, i) => { e.scrollLeft = rails[i] || 0; }); refocus(fid, sel); } else { showTab(); refocus(fid); }
   last = key; showSheet();
 }
-function refocus(fid, sel) { const e = fid && document.getElementById(fid); if (e && e !== document.activeElement) { e.focus({ preventScroll: true }); try { if (sel != null) e.setSelectionRange(sel, sel); } catch {} } }
+function refocus(fid, sel) { const e = fid && document.querySelector(fid); if (e && e !== document.activeElement) { e.focus({ preventScroll: true }); try { if (sel != null) e.setSelectionRange(sel, sel); } catch {} } }
 const showTab = () => { const t = $('.sub [aria-selected=true]'); if (t) t.parentNode.scrollLeft = t.offsetLeft - 60; };
 const top0 = () => scrollTo(0, 0);
 const fail = t => { S.err = t; render(); const e = $('dialog[open] [role=alert]') || $('[role=alert]'); e?.scrollIntoView({ block: 'center' }); };
@@ -69,7 +72,7 @@ const stepMsg = k => {
   if (k === 4) { if (!get('b_name').trim()) return 'Add your name.'; if (!S.user && !/^\S+@\S+\.\S+$/.test(get('b_email').trim())) return 'Add your email so we can send your quote.'; if (get('b_sms', false) === true && get('b_phone').replace(/\D/g, '').length < 10) return 'Add a mobile number to get texts.'; }
   return '';
 };
-const step = k => { S.bs = k; S.err = ''; saveBook(); render(); top0(); };
+const step = k => { S.bs = k; S.err = ''; saveBook(); render(); top0(); const t = $('#view h1'); if (t) { t.tabIndex = -1; t.focus({ preventScroll: true }); } };
 function sendBook() {
   const p = v('b_sv') === 'prep';
   return run('book', { id: S.f.b_id, chefId: id, service: v('b_sv'), date: v('b_date'), time: v('b_time'), guests: n(v('b_guests')), meals: p ? n(v('b_meals')) : 1, weeks: p ? n(v('b_weeks')) : 1, menuId: v('b_menu'), name: v('b_name'), phone: v('b_phone'), address: v('b_addr'), area: v('b_area'), allergies: AL.filter(a => v('b_al_' + slug(a))), other: v('b_other'), severe: v('b_sev') === 'yes', diet: v('b_diet'), equip: EQUIP.filter(a => v('b_eq_' + slug(a))), food: v('b_food'), gear: v('b_gear'), occasion: v('b_occ'), budget: n(v('b_budget')), notes: v('b_notes'), sms: v('b_sms') === true }, () => { try { sessionStorage.removeItem('book:' + id); } catch {} });
@@ -82,14 +85,14 @@ async function sendCode(email) {
 
 /* ---------- buttons ---------- */
 const tabUrl = t => { const u = new URL(location.href); t ? u.searchParams.set('tab', t) : u.searchParams.delete('tab'); u.searchParams.delete('stripe'); history.replaceState(null, '', u); };
-const quoteArgs = () => { const j = job(id), q = qForm(wip(j)); return { id, q, alOk: get('q_ok', undefined), blindOk: get('q_blind', undefined), miles: get('q_miles', undefined) }; };
+const quoteArgs = () => { const j = job(id), q = qForm(wip(j)); return { id, q, alOk: get('q_ok', undefined), blindOk: get('q_blind', undefined), miles: get('q_miles', undefined), food: get('q_food', undefined) }; };
 const A = {
   inc: (k, d, lo) => { const e = document.getElementById(k); e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
   day: (k, d) => { S.f[k] = d; S.err = ''; saveBook(); render(); }, cm: (d, cur) => { const x = pd(cur + '-01'); x.setMonth(x.getMonth() + +d); S.cm = ds(x).slice(0, 7); render(); },
   sheet: (k, x) => { S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
   filt: (k, x) => { S.f[k] = v(k) === x ? 'any' : x; render(); }, clearx: () => { clearF('x_'); S.sheet = null; render(); }, search: () => { S.sheet = null; render(); top0(); },
   bnext: () => { const e = stepMsg(S.bs); if (e) return fail(e); step(S.bs + 1); }, bback: () => step(Math.max(0, S.bs - 1)), bgo: k => step(+k),
-  bsend: () => { for (const k of [1, 3, 4]) { const e = stepMsg(k); if (e) { S.bs = k; return fail(e); } } saveBook(); S.user ? sendBook() : sendCode(get('b_email')); },
+  bsend: () => { for (const k of [1, 3, 4]) { const e = stepMsg(k); if (e) { S.bs = k; return fail(e); } } saveBook(); if (S.user) return sendBook(); if (S.f.si_to && S.f.si_to === get('b_email').trim().toLowerCase()) { S.err = ''; S.sheet = ['code']; return render(); } sendCode(get('b_email')); },
   resend: () => { S.f.si_email = S.f.si_to; S.f.si_to = ''; S.err = ''; render(); }, signout: () => post('/api/signin', {}, 'DELETE').then(() => leave('/', 'Signed out'), e => toast(e.message)),
   wk: k => { S.wk = Math.max(0, S.wk + +k); render(); }, jt: t => { S.jt = t; S.err = ''; clearF('q_'); tabUrl(t === 'overview' ? '' : t); render(); }, per: p => { S.per = p; render(); }, set: (k, x) => { S.f[k] = x; tabUrl(['now', 'menus', 'all'].includes(x) ? '' : x); render(); },
   star: k => { S.f.rv_s = +k; render(); }, review: () => { const s = n(v('rv_s', S.d.reviews[id]?.stars)); if (!s) return toast('Tap a star first'); run('review', { id, stars: s, text: get('rv_t') }, () => clearF('rv_')); },
@@ -108,7 +111,7 @@ const A = {
   nophoto: k => { S.f[k] = ''; S.ph[k] = {}; render(); },
   copyg: () => { const j = job(id), ck = j.checks || {}; let a = ''; copy(groceries(j).filter(x => !ck['g_' + x.k]).map(x => (x.a !== a ? `\n${(a = x.a)}\n` : '') + `- ${qty(x.q, x.u)} ${x.n}`).join('\n').trim(), 'List copied'); },
   resetg: () => run('resetg', { id }), done: () => run('done', { id }, () => { S.jt = 'profit'; tabUrl('profit'); }), hrs: () => run('hrs', { id, hours: n(get('jh')), miles: n(get('jmi')) }, () => { clearF('jh'); clearF('jmi'); }),
-  true: () => run('true', { id }), conf: (_, pay) => run('conf', { id, pay }), notcome: (_, pay) => run('notcome', { id, pay }), rec: () => { const a = n(get('rp_a')); if (!a) return toast('Enter the amount'); run('rec', { id, amount: a, kind: get('rp_k'), method: get('rp_m') }, () => clearF('rp_')); },
+  true: () => run('true', { id }), conf: (_, pay) => run('conf', { id, pay }), notcome: (_, pay) => run('notcome', { id, pay }), unrec: (_, pay) => run('unrec', { id, pay }), endplan: (_, k) => run('endplan', { id, weeks: +k }), giveback: () => { const a = n(get('gb_a')); if (!a) return toast('Enter the amount'); run('giveback', { id, amount: a }, () => clearF('gb_')); }, delreview: k => run('delreview', { id: k }), phoneagain: () => run('phoneagain', {}, () => clearF('pc_')), phoneoff: () => run('phoneagain', { off: true }, () => clearF('pc_')), rec: () => { const a = n(get('rp_a')); if (!a) return toast('Enter the amount'); run('rec', { id, amount: a, kind: get('rp_k'), method: get('rp_m') }, () => clearF('rp_')); },
   paylink: () => { const u = get('jl').trim(); if (u && !safeUrl(u)) return toast('Paste a full https:// link'); run('paylink', { id, link: u }, () => clearF('jl')); },
   split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), use = on.length > 1 ? on : js.filter(j => ['booked', 'approved'].includes(j.status)), sum = use.reduce((a, j) => a + units(j), 0); if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * units(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
   delrec: k => run('bin', { what: 'receipts', id: k }), delmenu: k => run('bin', { what: 'menus', id: k }), delrcp: k => run('bin', { what: 'recipes', id: k }),
@@ -125,6 +128,7 @@ const SUB = {
   signin: () => sendCode(get('si_email')),
   code: async next => { if (busyNow) return; lock(true); try { await post('/api/signin', { email: S.f.si_to, code: get('si_code') }); lock(false); if (view === 'book') { S.user = { email: S.f.si_to }; S.sheet = null; showSheet(); return sendBook(); } leave(next || '/bookings'); } catch (e) { lock(false); fail(e.message); } },
   account: () => run('account', { name: get('ac_n'), phone: get('ac_p'), sms: get('ac_sms', false) === true }, () => clearF('ac_')),
+  phonecode: () => run('phonecode', { code: get('pc_code') }, () => clearF('pc_')),
   msg: async (_, side) => { const t = get('msg').trim(); if (!t || busyNow) return; const say = S.f.say || ''; await run('msg', { id, side, text: t, way: side === 'chef' && say === 'way', rebook: side === 'chef' && (say === 'rebook' || /hold a date/.test(t)) }, () => { S.f.msg = ''; S.f.say = ''; $('#msg').value = ''; $('#bar')._h = ''; tabUrl(''); }); $('#msg')?.focus(); scrollTo(0, document.body.scrollHeight); },
   receipt: () => { if (S.ph.rc_p?.busy) return fail('Wait for the photo to finish.'); run('receipt', { store: get('rc_s'), total: n(get('rc_t')), cat: get('rc_c'), date: get('rc_d') || today(), photo: v('rc_p'), jobId: id, parts: [...document.querySelectorAll('[id^=rs_]')].map(e => ({ jobId: e.id.slice(3), amt: r2(n(e.value)) })).filter(p => p.amt > 0) }); },
   menu: () => { if (S.ph.mn_ph?.busy) return fail('Wait for the photo to finish.'); const old = S.d.menus[id] || {}; run('menu', { id, name: get('mn_n'), service: get('mn_s'), price: n(get('mn_p')), desc: get('mn_d'), hidden: get('mn_hid', false) === true, recipeIds: all('recipes', r => r.chefId === me().id).filter(r => get('mr_' + r.id, false) === true).map(r => r.id), img: v('mn_img', old.img || (old.name ? '' : 'table')), photo: v('mn_ph', old.photo || '') }); },
@@ -170,11 +174,12 @@ $('#sheet').addEventListener('close', () => { S.sheet = null; S.err = ''; }); $(
 addEventListener('pageshow', e => { if (e.persisted) { lock(false); refresh(true); } });
 
 /* ---------- start ---------- */
-if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } } catch {} render(); bookStart(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
+if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } } catch {} render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
+else if (view === 'explore') { try { Object.assign(S.f, JSON.parse(sessionStorage.getItem('find') || '{}')); } catch {} render(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
 try { const x = JSON.parse(sessionStorage.getItem('toast') || 'null'); sessionStorage.removeItem('toast'); if (x) toast(...x); } catch {}
 { const q = new URLSearchParams(location.search), paid = view === 'booking' && q.get('paid'), st = q.get('stripe');
-  if (paid) toast((job(id)?.payments || []).some(p => !p.ok && p.card) ? 'Your payment is on its way' : 'Payment received. Thank you.'); if (st) toast(st === 'ready' ? 'Stripe is connected' : 'Stripe needs a little more from you'); if (q.get('old')) toast('That link was already used. Ask for a new code.');
-  if (paid || st || q.get('old') || q.get('say')) history.replaceState(null, '', location.pathname); }
+  if (paid) toast((job(id)?.payments || []).some(p => !p.ok && p.card) ? 'Your payment is on its way' : 'Payment received. Thank you.'); if (st) toast(st === 'ready' ? 'Stripe is connected' : 'Stripe needs a little more from you');
+  if (paid || st || q.get('say')) history.replaceState(null, '', location.pathname); }
 seen(); if (view === 'chat' || view === 'reply') scrollTo(0, document.body.scrollHeight);
 if (S.user && !['signin', 'account', 'book', 'explore', 'chef', 'recipe', 'menu', 'receipt', 'draft', 'profile', 'terms', 'privacy', 'gone'].includes(view)) {
   const every = ['chat', 'reply'].includes(view) ? 6000 : 30000; setInterval(() => { if (!document.hidden && !busyNow && !S.sheet) refresh(); }, every); document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

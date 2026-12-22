@@ -20,7 +20,7 @@ export function go(r, q = '') {
   if (a === 'chef' || a === 'book') {
     const slug = S.d.chefs[b]?.slug || b;
     if (S.site === b) return (a === 'chef' ? '/' : '/book') + t;
-    return (a === 'chef' ? '/chefs/' : '/book/') + slug + t;
+    return (S.site ? home : '') + (a === 'chef' ? '/chefs/' : '/book/') + slug + t;
   }
   return '/' + t;
 }
@@ -31,7 +31,7 @@ export function match(path, site) {
   if (p === '/') return site ? ['chef', site] : ['explore', ''];
   if (PATHS[p]) return [PATHS[p], ''];
   if (site && p === '/book') return ['book', site];
-  if (!site && (x = p.match(/^\/(chefs|book)\/([a-z0-9-]+)$/))) return [x[1] === 'chefs' ? 'chef' : 'book', x[2]];
+  if ((x = p.match(/^\/(chefs|book)\/([a-z0-9-]+)$/))) return [x[1] === 'chefs' ? 'chef' : 'book', x[2]];
   if ((x = p.match(new RegExp(`^/bookings/${ID}(/chat)?$`)))) return [x[2] ? 'chat' : 'booking', x[1]];
   for (const [k, base] of Object.entries(KITCHEN_ID)) if (p.startsWith(base) && (x = p.slice(base.length).match(new RegExp(`^${ID}$`)))) return [k, x[1]];
   return null;

@@ -4,12 +4,12 @@ import type { Ctx } from './context';
 import { Oops, have, origin } from './env';
 import * as D from './data';
 import * as M from './map';
-import { lock, see, say, hold, free, step, settle, landed, end, isId } from './booking';
-import { tellChef, tellClient, tellOwner, e164, flushSoon } from './notify';
+import { lock, see, say, hold, free, step, settle, landed, giveBack, refundDue, end, isId } from './booking';
+import { tellChef, tellClient, tellOwner, e164, askPhone, provePhone, flushSoon } from './notify';
 import { checkout, closeSessions, connect, sendRefunds } from './stripe';
 import { checkLabels, readMenu } from './ai';
 import { withState } from '../core/state.js';
-import { calc, dates, freeze, wip, menuOf, recsOf, quote, thaw } from '../core/maths.js';
+import { calc, dates, freeze, wip, menuOf, recsOf, quote, thaw, groEst, units } from '../core/maths.js';
 import { risks, detect } from '../core/safety.js';
 import { termLines, what, first } from '../core/words.js';
 import { AL, CUIS, EQUIP, CATS, AISLES, COURSES, METHODS, RUNN, TAX, LIVE } from '../core/facts.js';
@@ -36,6 +36,12 @@ const cook = (c: Ctx) => { me(c); if (!c.chefId) throw new Oops('Set up your kit
 const boss = (c: Ctx) => { me(c); if (!c.owner) throw new Oops('Only the owner can do that.', 403); };
 
 /* ---------- small pieces ---------- */
+/** Someone ticked the box for texts. A new number has to be confirmed with a code first. */
+async function texts(tx: Tx, user: string, phone: string, on: boolean) {
+  if (!on || !have.sms()) { await tx`delete from phones where user_id = ${user} and verified_at is null`; return ''; }
+  const r = await askPhone(tx, user, phone); if (r === 'stop') throw new Oops('That number replied STOP. Text START to us from that phone to get texts again.');
+  return r === 'sent' ? ' Type the code we texted you to turn on texts.' : '';
+}
 const chefName = async (tx: Tx, id: string) => (await tx`select name from chefs where id = ${id}`)[0].name as string;
 const patchPriv = async (tx: Tx, id: string, o: any) => { await tx`update booking_private set ${tx(o)} where booking_id = ${id}`; };
 /** The copy of a menu a client sees. Allergens are read from the recipes at that moment. */
@@ -72,7 +78,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => {
       await tx`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`; // a double tap waits here, then finds the first one
       const [had] = await tx`select id from bookings where id = ${id}`; if (had) return;
-      const [ch] = await tx`select * from chefs where id = ${a.chefId} and approved and not hidden`; if (!ch) throw new Oops('This chef is not taking bookings right now.');
+      const [ch] = await tx`select * from chefs where id = ${a.chefId} and approved and not hidden`; if (!ch) throw new Oops('This chef is not taking bookings right now.'); if (ch.user_id === u.id) throw new Oops('This is your own kitchen, so you cannot book it.');
       await limit(tx, u.id, 'book', 12, 'That is a lot of requests for one day. Try again tomorrow.', today());
       const service = pick(a.service, ch.services, ch.services[0]), prep = service === 'prep', date = day(a.date);
       if (date < today()) throw new Oops('Pick a date from today on.');
@@ -92,6 +98,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
       if (notes) await say(tx, id, 'client', notes);
       const sms = a.sms === true && !!e164(phone);
       await tx`insert into profiles (user_id, name, phone, sms_ok, sms_at) values (${u.id}, ${name}, ${phone}, ${sms}, ${sms ? new Date() : null}) on conflict (user_id) do update set name = excluded.name, phone = excluded.phone, sms_ok = excluded.sms_ok, sms_at = excluded.sms_at`;
+      if (sms) await texts(tx, u.id, phone, true).catch(e => { if (!(e instanceof Oops)) throw e; }); // a problem with texts never stops a request
       await tellChef(tx, ch.id, { key: 'new:' + id, subject: `New request from ${name}`, text: `${name} asked about ${fd(date)} for ${what(j)}. Send a quote to hold their interest.`, path: '/kitchen/jobs/' + id });
       await tellClient(tx, { client_id: u.id }, { key: 'sent:' + id, subject: `${ch.name} has your request`, text: `You asked ${ch.name} about ${fd(date)}. There is nothing to pay until you approve a quote.`, path: '/bookings/' + id, sms: false });
     });
@@ -116,8 +123,10 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
         body: [`This is your copy of the agreement with ${ch} for ${day_}.`, `Menu: ${b.menu?.name || 'As quoted'}\nTotal: ${m(x.c.total)}\nDeposit: ${m(x.c.dep)}`, x.terms.map((t: string) => '• ' + t).join('\n'), `Allergies you listed: ${list([...b.allergies, ...String(b.other).split(/[,;]+/).map((s: string) => s.trim()).filter(Boolean)]) || 'none'}`, `Signed by ${name} on ${new Date(g.signed_at).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'long', timeStyle: 'short' })}, Atlanta time.`].join('\n\n') });
       await tellChef(tx, b.chef_id, { key: 'approved:' + g.id, subject: `${b.client_name} approved your quote`, text: `${b.client_name} signed for ${day_}. The deposit of ${m(x.c.dep)} is next.`, path: '/kitchen/jobs/' + b.id });
       booked = await settle(tx, b.chef_id, b.id);
+      const over = await giveBack(tx, b.chef_id, b.id); if (over) { const t = `The new total is lower than what you paid, so ${m(over / 100)} goes back to you.`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: 'over:' + g.id, subject: `${m(over / 100)} is coming back to you`, text: t, path: '/bookings/' + b.id }); await tellChef(tx, b.chef_id, { key: 'over:chef:' + g.id, subject: `${b.client_name} is owed ${m(over / 100)}`, text: `The new total is lower than what ${b.client_name} paid. Card money goes back by itself. Send the rest the way they paid.`, path: `/kitchen/jobs/${b.id}?tab=profit` }); }
       if (!booked) await tellClient(tx, b, { key: 'depdue:' + g.id, subject: `Pay the deposit to hold ${fd(b.date)}`, text: `Your deposit of ${m(x.c.dep)} holds ${fd(b.date)} with ${ch}.`, path: '/bookings/' + b.id, email: false });
     });
+    await sendRefunds();
     return { toast: booked ? 'Signed. You are booked.' : 'Signed. Pay the deposit to hold the date.' };
   },
   async change(c, a) {
@@ -154,27 +163,38 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   async sent(c, a) {
     const u = me(c), kind = pick(a.kind, ['deposit', 'balance', 'tip'], ''), amt = money(a.amount, 'The amount'); if (!kind || !amt) throw new Oops('Enter the amount.');
     await change(async tx => {
-      const b = await lock(tx, a.id, { client: u.id }), look = await see(tx, b.chef_id, b.id), c0 = look(j => calc(j)); owed(b, kind, c0, amt / 100);
+      const b = await lock(tx, a.id, { client: u.id }), look = await see(tx, b.chef_id, b.id), c0 = look(j => calc(j)); if (amt > owed(b, kind, c0, amt / 100)) throw new Oops('That is more than what is due.');
       const [waiting] = await tx`select 1 from payments where booking_id = ${b.id} and kind = ${kind} and status = 'pending'`; if (waiting) throw new Oops('You already marked this as sent. The chef will confirm it.');
       const method = pick(a.method, METHODS, 'Zelle');
       const [p] = await tx`insert into payments (booking_id, chef_id, kind, cents, method, status) values (${b.id}, ${b.chef_id}, ${kind}, ${amt}, ${method}, 'pending') returning id`;
       await say(tx, b.id, 'client', kind === 'tip' ? `I sent a tip of ${m(amt / 100)} by ${method}.` : `I sent ${m(amt / 100)} by ${method}.`);
       await tellChef(tx, b.chef_id, { key: 'sentpay:' + p.id, subject: `${b.client_name} says they paid ${m(amt / 100)}`, text: `${b.client_name} sent ${m(amt / 100)} by ${method}. Confirm it when it arrives.`, path: '/kitchen/jobs/' + b.id + '?tab=profit' });
     });
+    if (kind !== 'tip') await closeSessions(a.id); // so a card page left open cannot take the same money again
     return { toast: kind === 'tip' ? 'Thank you. The chef will confirm it.' : 'The chef will confirm it arrived.' };
   },
   async review(c, a) {
     const u = me(c), stars = whole(a.stars, 0, 5, 'Stars'); if (!stars) throw new Oops('Tap a star first.');
     await change(async tx => {
-      const b = await lock(tx, a.id, { client: u.id }); if (b.status !== 'done') throw new Oops('You can review this once the meal is served.');
+      const b = await lock(tx, a.id, { client: u.id }); if (b.status !== 'done') throw new Oops('You can review this once the meal is served.'); if (b.chef_id === c.chefId) throw new Oops('You cannot review your own kitchen.');
+      const [was] = await tx`select removed from reviews where booking_id = ${b.id}`; if (was?.removed) throw new Oops('This review was taken down. Write to us if you think that is wrong.');
       await tx`insert into reviews (booking_id, chef_id, stars, body, name) values (${b.id}, ${b.chef_id}, ${stars}, ${str(a.text, 1500)}, ${first({ client: { name: b.client_name } }).replace(/^there$/, 'a client')}) on conflict (booking_id) do update set stars = excluded.stars, body = excluded.body`;
     });
     return { toast: 'Review posted on the chef’s page' };
   },
   async account(c, a) {
     const u = me(c), phone = str(a.phone, 30), sms = a.sms === true; if (sms && !e164(phone)) throw new Oops('Add a mobile number to get texts.');
-    await sql()`insert into profiles (user_id, name, phone, sms_ok, sms_at) values (${u.id}, ${str(a.name, 80)}, ${phone}, ${sms}, ${sms ? new Date() : null}) on conflict (user_id) do update set name = excluded.name, phone = excluded.phone, sms_ok = excluded.sms_ok, sms_at = excluded.sms_at`;
-    return { toast: 'Saved' };
+    let more = '';
+    await change(async tx => {
+      await tx`insert into profiles (user_id, name, phone, sms_ok, sms_at) values (${u.id}, ${str(a.name, 80)}, ${phone}, ${sms}, ${sms ? new Date() : null}) on conflict (user_id) do update set name = excluded.name, phone = excluded.phone, sms_ok = excluded.sms_ok, sms_at = excluded.sms_at`;
+      more = await texts(tx, u.id, phone, sms);
+    });
+    return { toast: 'Saved.' + more };
+  },
+  async phonecode(c, a) { const u = me(c), bad = await change(tx => provePhone(tx, u.id, str(a.code, 12).replace(/[^0-9]/g, ''))); if (bad) throw new Oops(bad); return { toast: 'Texts are on' }; },
+  async phoneagain(c, a) {
+    const u = me(c); if (a.off) { await change(async tx => { await tx`delete from phones where user_id = ${u.id} and verified_at is null`; }); return { toast: 'No texts, then' }; }
+    await change(async tx => { const [p] = await tx`select phone from phones where user_id = ${u.id} and verified_at is null`; if (p) await askPhone(tx, u.id, p.phone, true); }); return { toast: 'New code sent' };
   },
 
   /* both */
@@ -183,9 +203,9 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => {
       const b = await lock(tx, a.id, side === 'chef' ? { chef: cook(c) } : { client: u.id }); await limit(tx, u.id, 'msg', 400, 'That is a lot of messages for one day.', today());
       // One alert per unread run, so a fast chat does not send ten texts.
-      const [un] = await tx`select 1 from messages where booking_id = ${b.id} and by = ${side} and seen_at is null and created_at > now() - interval '3 hours'`;
+      const [un] = await tx`select 1 from messages where booking_id = ${b.id} and by = ${side} and chef_id = ${b.chef_id} and seen_at is null and created_at > now() - interval '3 hours'`;
       await say(tx, b.id, side, t); if (side === 'chef' && a.rebook) await patchPriv(tx, b.id, { rebooked: true });
-      if (a.way) { await tellClient(tx, b, { key: `way:${b.id}:${today()}`, subject: `${await chefName(tx, b.chef_id)} is on the way`, text: t.slice(0, 300), path: `/bookings/${b.id}/chat` }); return; }
+      if (a.way) { await tellClient(tx, b, { key: `way:${b.id}:${today()}`, subject: `${await chefName(tx, b.chef_id)} is on the way`, text: t.slice(0, 300), path: `/bookings/${b.id}/chat`, mins: 30 }); return; }
       if (un) return;
       const o = { key: `msg:${b.id}:${side}:${Date.now()}`, text: t.slice(0, 200) };
       if (side === 'client') await tellChef(tx, b.chef_id, { ...o, subject: `Message from ${b.client_name}`, text: `${b.client_name}: ${o.text}`, path: '/kitchen/inbox/' + b.id });
@@ -194,7 +214,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
   async seen(c, a) {
     const u = me(c), side = a.side === 'chef' ? 'chef' : 'client'; if (!isId(a.id)) return;
-    await change(async tx => { const b = await lock(tx, a.id, side === 'chef' ? { chef: cook(c) } : { client: u.id }); await tx`update messages set seen_at = now() where booking_id = ${b.id} and by = ${side === 'chef' ? 'client' : 'chef'} and seen_at is null`; });
+    await change(async tx => { const b = await lock(tx, a.id, side === 'chef' ? { chef: cook(c) } : { client: u.id }); await tx`update messages set seen_at = now() where booking_id = ${b.id} and by = ${side === 'chef' ? 'client' : 'chef'} and seen_at is null ${side === 'chef' ? tx`and chef_id = ${b.chef_id}` : tx``}`; });
   },
 
   /* chef: quotes */
@@ -204,8 +224,9 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => {
       const b = await lock(tx, a.id, { chef: id }); if (!LIVE.includes(b.status)) throw new Oops('This booking is closed.');
       const mn = await menuFor(tx, id, a.menuId, b.service), [p] = await tx`select draft from booking_private where booking_id = ${b.id}`;
-      const old = p.draft ? { ...p.draft, quote: M.quoteOut(p.draft.quote) } : {}, { gest: _g, ...q } = old.quote || {};
-      await draftSave(tx, b.id, { ...old, menuId: mn?.id || '', alOk: '', blindOk: false, quote: { ...q, ...(mn ? { price: mn.price_cents / 100 } : {}) } });
+      const gest = (await see(tx, id, b.id))(j => groEst({ ...j, menuId: mn?.id || '' })); // the new menu's food cost, not the old one's
+      const old = p.draft ? { ...p.draft, quote: M.quoteOut(p.draft.quote) } : {}, q = old.quote || {};
+      await draftSave(tx, b.id, { ...old, menuId: mn?.id || '', alOk: '', blindOk: false, quote: { ...q, gest, ...(mn ? { price: mn.price_cents / 100 } : {}) } });
       await patchPriv(tx, b.id, { ai_flags: tx.json([]), ai_checked: null });
     });
   },
@@ -226,12 +247,12 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
         const q: any = quote(w), cx: any = calc(w, q); if (!q.price) throw new Oops('Set a price.');
         if (q.discount > cx.food + n(q.travel) + n(q.helper) + n(q.rush)) throw new Oops('The discount is bigger than the price.');
         if (cx.miss) throw new Oops(`The sales tax rate for ${fd(cx.miss)} is not confirmed yet, so this quote has to wait.`);
-        return { q: freeze(w), menuId: w.menuId, mn, alOk: k.clash.length ? dr.alOk : '', blind: k.blind.length > 0, total: cx.total, tax: cx.tax };
+        return { q: freeze(w), food: w.food, menuId: w.menuId, mn, alOk: k.clash.length ? dr.alOk : '', blind: k.blind.length > 0, total: cx.total, tax: cx.tax };
       });
       const d: any = await D.kitchen(tx, id, b.id);
       const [{ held }] = await tx`select exists (select 1 from payments where booking_id = ${b.id} and kind <> 'tip' and status in ('received', 'pending')) as held`;
       await tx`update agreements set void = true where booking_id = ${b.id} and not void`;
-      await tx`update bookings set quote = ${tx.json(M.quoteIn(r.q) as any)}, menu_id = ${r.menuId}, menu = ${tx.json(snap(r.mn, d) as any)}, al_ok = ${r.alOk}, change = '', trued_cents = null, status = 'quoted' where id = ${b.id}`;
+      await tx`update bookings set quote = ${tx.json(M.quoteIn(r.q) as any)}, menu_id = ${r.menuId}, menu = ${tx.json(snap(r.mn, d) as any)}, al_ok = ${r.alOk}, food = ${r.food}, change = '', trued_cents = null, status = 'quoted' where id = ${b.id}`;
       await tx`update booking_private set draft = null, blind_ok = ${r.blind} where booking_id = ${b.id}`;
       if (!held) await free(tx, b.id);
       const nm = await chefName(tx, id);
@@ -242,34 +263,47 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     return { toast: 'Quote sent' };
   },
   async editjob(c, a) {
-    const id = cook(c); let again = false;
+    const id = cook(c); let again = false, note = '';
     await change(async tx => {
       const b = await lock(tx, a.id, { chef: id }); if (!LIVE.includes(b.status)) throw new Oops('This booking is closed.');
       const prep = b.service === 'prep', x: any = { date: day(a.date), time: time(a.time), guests: whole(a.guests, 1, 500, 'The number of people'), meals: prep ? whole(a.meals, 1, 50, 'Meals each') : 1, weeks: prep ? whole(a.weeks, 1, 52, 'Weeks') : 1, area: pick(a.area, Object.keys(TAX), b.area), address: str(a.address, 300), allergies: some(a.allergies, AL), other: str(a.other, 300), severe: a.severe === true };
-      const same = (p: any, q: any) => JSON.stringify(p) === JSON.stringify(q), moved = !same(dates(b), dates({ ...b, ...x })), food = !same([...b.allergies].sort(), [...x.allergies].sort()) || b.other !== x.other;
+      const same = (p: any, q: any) => JSON.stringify(p) === JSON.stringify(q), moved = !same(dates(b), dates({ ...b, ...x })), KEEP = ['date', 'time', 'guests', 'meals', 'weeks', 'area'];
+      const less = b.allergies.some((y: string) => !x.allergies.includes(y)) || (!!b.other && b.other !== x.other) || (b.severe && !x.severe), more = x.allergies.some((y: string) => !b.allergies.includes(y)) || (!!x.other && b.other !== x.other) || (x.severe && !b.severe);
       const deal = moved || ['guests', 'meals', 'weeks', 'area'].some(k => b[k] !== x[k]) || String(b.time).slice(0, 5) !== x.time;
       if (moved && x.date < today()) throw new Oops('Pick a date from today on.');
       await tx`update bookings set ${tx(x)} where id = ${b.id}`; await patchPriv(tx, b.id, { miles: a.miles === '' || a.miles == null ? null : num(a.miles, 0, 1000, 'Miles') });
-      const live = ['quoted', 'approved', 'booked'].includes(b.status);
-      if (!live || !(deal || food)) return;
-      const look = await see(tx, id, b.id), r = look(j => { const k = risks(j), q = freeze(j), y = { ...j, quote: q }; return { bad: (k.clash.length && !j.alOk) || (k.blind.length && !j.blindOk), miss: (calc({ ...j, quote: { ...q, rates: undefined } }) as any).miss, q, total: calc(y).total }; });
+      const live = ['quoted', 'approved', 'booked'].includes(b.status), listed = (y: any) => list([...y.allergies, y.other].filter(Boolean)) || 'none', nm = await chefName(tx, id);
+      if (!live || !(deal || less || more || b.address !== x.address)) return;
+      const news = (y: any) => `${same([y.allergies, y.other, y.severe], [b.allergies, b.other, b.severe]) ? '' : ` Allergies on file: ${listed(y)}${y.severe ? ', severe' : ''}.`}${b.address === x.address ? '' : ` Address: ${x.address || 'none'}.`}`;
+      const look = await see(tx, id, b.id), r = look(j => {
+        const k = risks(j), was = new Set(risks({ ...j, allergies: b.allergies, other: b.other }).clash.map((y: any) => y.dish + y.a)), fresh = k.clash.some((y: any) => !was.has(y.dish + y.a));
+        // Groceries billed at cost grow with the number of plates.
+        const g = j.quote?.gmode === 'cost' ? { ...j.quote, gest: r2(n(j.quote.gest) * units(j) / units(b)) } : j.quote, q = freeze({ ...j, quote: g }), y = { ...j, quote: q, trued: null };
+        return { fresh, bad: (k.clash.length && (!j.alOk || fresh)) || (k.blind.length && (!j.blindOk || more)), miss: (calc({ ...y, quote: { ...q, rates: undefined } }) as any).miss, q, total: calc(y).total };
+      });
+      if ((less || more) && r.bad) {
+        // A new allergy is always kept, even when the menu has to change first. Nothing is taken off, and the deal stays as it was.
+        const safe = { ...Object.fromEntries(KEEP.map(k => [k, b[k]])), allergies: AL.filter(y => b.allergies.includes(y) || x.allergies.includes(y)), other: !b.other || x.other.includes(b.other) ? x.other : [b.other, x.other].filter(Boolean).join(', ').slice(0, 300), severe: b.severe || x.severe, al_ok: r.fresh ? '' : b.al_ok };
+        await tx`update bookings set ${tx(safe)} where id = ${b.id}`; if (more) await patchPriv(tx, b.id, { blind_ok: false });
+        const t = `I updated your booking.${news(safe)} I will adjust the menu and send it to you.`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: `food:${b.id}:${Date.now()}`, subject: `${nm} updated your booking`, text: t, path: '/bookings/' + b.id });
+        note = `Allergies saved. The menu clashes with them, so fix it on the Quote tab and send it again.${deal || less ? ' Your other changes wait until then.' : ''}`; return;
+      }
+      if (!(deal || less)) { const t = `I updated your booking.${news(x)}`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: `food:${b.id}:${Date.now()}`, subject: `${nm} updated your booking`, text: `${t} Message me if that is not right.`, path: '/bookings/' + b.id }); note = 'Saved. The client was told.'; return; }
       if (r.miss) throw new Oops(`The sales tax rate for ${fd(r.miss)} is not confirmed yet, so this change has to wait.`);
-      if (food && r.bad) throw new Oops('The menu clashes with those allergies. Open the Quote tab, fix the menu, then send it again.');
-      if (!deal) return;
       again = true;
       const paid = look(j => calc(j).paid + calc(j).pend) > 0;
       if (paid) await hold(tx, { ...b, ...x }); else await free(tx, b.id);
       await tx`update agreements set void = true where booking_id = ${b.id} and not void`;
-      await tx`update bookings set quote = ${tx.json(M.quoteIn(r.q) as any)}, status = 'quoted' where id = ${b.id}`;
-      const t = `I updated your booking: ${fd(x.date)}, ${what({ ...b, ...x })}, ${m(r.total)}. Please approve it again.`; await say(tx, b.id, 'chef', t);
+      await tx`update bookings set quote = ${tx.json(M.quoteIn(r.q) as any)}, trued_cents = null, status = 'quoted' where id = ${b.id}`;
+      const t = `I updated your booking: ${fd(x.date)}, ${what({ ...b, ...x })}, ${m(r.total)}.${news(x)} Please approve it again.`; await say(tx, b.id, 'chef', t);
       await tellClient(tx, b, { key: `edit:${b.id}:${Date.now()}`, subject: 'Your booking changed', text: t, path: '/bookings/' + b.id });
     });
     if (again) await closeSessions(a.id);
-    return { toast: again ? 'Saved and sent to the client to approve again' : 'Saved' };
+    return { toast: again ? 'Saved and sent to the client to approve again' : note || 'Saved' };
   },
   async permit(c, a) {
     const id = cook(c), ok: any = { food: ['chef', 'host'], gear: ['chef', 'host'], cook: ['home', 'away'] }; if (!ok[a.k]?.includes(a.v)) throw new Oops('Pick one from the list.');
-    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (a.k === 'food' && ['quoted', 'approved', 'booked', 'done'].includes(b.status)) throw new Oops('Who buys the groceries is part of the quote. Send a new quote to change it.'); await tx`update bookings set ${tx({ [a.k]: a.v })} where id = ${b.id}`; });
+    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (a.k === 'food' && ['quoted', 'approved', 'booked', 'done'].includes(b.status)) throw new Oops('Who buys the groceries is part of the quote. Change it on the Quote tab, then send the quote again.'); await tx`update bookings set ${tx({ [a.k]: a.v })} where id = ${b.id}`; });
   },
   async hand(c, a) {
     const id = cook(c); let to = '';
@@ -312,13 +346,56 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   async conf(c, a) {
     const id = cook(c); let now = '';
     await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const [p] = isId(a.pay) ? await tx`update payments set status = 'received', settled_at = now() where id = ${a.pay} and booking_id = ${b.id} and status = 'pending' and stripe_session is null and kind <> 'refund' returning *` : []; plus(p); await landed(tx, b.id, p.id); [{ status: now }] = await tx`select status from bookings where id = ${b.id}` as any; if (b.status !== 'approved') now = ''; });
+    await closeSessions(a.id);
     return { toast: now === 'booked' ? 'Deposit confirmed. The date is booked.' : 'Payment confirmed' };
   },
   async notcome(c, a) { const id = cook(c); await change(async tx => { const b = await lock(tx, a.id, { chef: id }); const [p] = isId(a.pay) ? await tx`update payments set status = 'failed' where id = ${a.pay} and booking_id = ${b.id} and status = 'pending' and stripe_session is null and kind <> 'refund' returning *` : []; plus(p); const t = `The ${m(p.cents / 100)} by ${p.method} has not arrived. Can you check it?`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: 'notcome:' + p.id, subject: 'Your payment has not arrived', text: t, path: '/bookings/' + b.id }); }); return { toast: 'The client has been told' }; },
   async rec(c, a) {
     const id = cook(c), amt = money(a.amount, 'The amount'); if (!amt) throw new Oops('Enter the amount.');
-    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (['new', 'cancelled', 'declined'].includes(b.status)) throw new Oops('Send a quote before you record a payment.'); const [p] = await tx`insert into payments (booking_id, chef_id, kind, cents, method, status, settled_at) values (${b.id}, ${id}, ${pick(a.kind, ['deposit', 'balance', 'tip'], 'balance')}, ${amt}, ${pick(a.method, METHODS, 'Zelle')}, 'received', now()) returning id`; await landed(tx, b.id, p.id); });
+    await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (['new', 'cancelled', 'declined'].includes(b.status)) throw new Oops('Send a quote before you record a payment.'); const kind = pick(a.kind, ['deposit', 'balance', 'tip'], 'balance'), due = (await see(tx, id, b.id))(j => cents(calc(j).due)); if (kind !== 'tip' && amt > due) throw new Oops(due > 0 ? `Only ${m(due / 100)} is left to pay. Record anything extra as a tip.` : 'This is already paid in full. Record anything extra as a tip.'); const [p] = await tx`insert into payments (booking_id, chef_id, kind, cents, method, status, settled_at) values (${b.id}, ${id}, ${kind}, ${amt}, ${pick(a.method, METHODS, 'Zelle')}, 'received', now()) returning id`; await landed(tx, b.id, p.id); });
+    await closeSessions(a.id);
     return { toast: 'Payment recorded' };
+  },
+  /** Take back a by-hand payment that was recorded or confirmed by mistake. */
+  async unrec(c, a) {
+    const id = cook(c);
+    await change(async tx => {
+      const b = await lock(tx, a.id, { chef: id }), [p] = isId(a.pay) ? await tx`update payments p set status = 'failed' where id = ${a.pay} and booking_id = ${b.id} and status = 'received' and stripe_session is null and kind <> 'refund' and not exists (select 1 from payments r where r.refund_of = p.id and r.status <> 'failed') returning *` : [];
+      if (!p) throw new Oops('This payment cannot be undone, because part of it was already given back.');
+      const c0 = (await see(tx, id, b.id))(j => calc(j)); if (b.status === 'booked' && cents(c0.paid) < cents(c0.dep)) await step(tx, b.id, 'approved');
+      const t = `The ${m(p.cents / 100)} by ${p.method} was marked as received by mistake, so I took it off.`; await say(tx, b.id, 'chef', t);
+      await tellClient(tx, b, { key: 'unrec:' + p.id, subject: 'A payment was corrected', text: t, path: '/bookings/' + b.id });
+    });
+    return { toast: 'Payment taken off' };
+  },
+  /** Give some money back without asking for it again, such as after a problem with the meal. */
+  async giveback(c, a) {
+    const id = cook(c), amt = money(a.amount, 'The amount'); if (!amt) throw new Oops('Enter the amount.');
+    await change(async tx => {
+      const b = await lock(tx, a.id, { chef: id }); if (!['booked', 'done'].includes(b.status)) throw new Oops('Decline the booking instead, and everything goes back.');
+      const paid = (await see(tx, id, b.id))(j => cents(calc(j).paid)); if (amt > paid) throw new Oops(`They have paid ${m(paid / 100)}, so you cannot give back more than that.`);
+      await refundDue(tx, b.id, amt, undefined, true);
+      const t = `I am giving you ${m(amt / 100)} back.`; await say(tx, b.id, 'chef', t); await tellClient(tx, b, { key: `give:${b.id}:${Date.now()}`, subject: `${m(amt / 100)} is coming back to you`, text: t, path: '/bookings/' + b.id });
+    });
+    await sendRefunds();
+    return { toast: 'Card money goes back by itself. Send the rest, then mark it here.' };
+  },
+  /** Stop a meal prep plan part way. The weeks already cooked are paid for; the rest goes back. */
+  async endplan(c, a) {
+    const id = cook(c); let back = 0;
+    await change(async tx => {
+      const b = await lock(tx, a.id, { chef: id }); if (b.service !== 'prep' || b.status !== 'booked') throw new Oops('Only a booked meal prep plan can end early.');
+      const [p] = await tx`select visits from booking_private where booking_id = ${b.id}`, all = dates(b), done = all.filter((d: string) => d < today() || (d === today() && p.visits.includes(d)));
+      if (!done.length) throw new Oops('No visit has happened yet. Decline the booking instead, and everything goes back.'); if (done.length === all.length) throw new Oops('Every visit has happened. Mark it as served.');
+      if (cents(a.weeks) !== done.length * 100) throw new Oops('The number of visits changed. Look again before you end the plan.', 409);
+      await tx`update bookings set weeks = ${done.length} where id = ${b.id}`; await tx`delete from chef_dates where booking_id = ${b.id} and date > ${done.at(-1)!}`;
+      await step(tx, b.id, 'done'); await patchPriv(tx, b.id, { visits: done });
+      back = await giveBack(tx, id, b.id); const c0 = (await see(tx, id, b.id))(j => calc(j));
+      const t = `The plan ends after ${done.length} visit${done.length > 1 ? 's' : ''}. The total is now ${m(c0.total)}.${back ? ` ${m(back / 100)} goes back to you.` : c0.due > .009 ? ` ${m(c0.due)} is left to pay.` : ''}`; await say(tx, b.id, 'chef', t);
+      await tellClient(tx, b, { key: 'endplan:' + b.id, subject: 'Your meal prep plan has ended', text: t, path: '/bookings/' + b.id });
+    });
+    await closeSessions(a.id); await sendRefunds();
+    return { toast: back ? `Plan ended. ${m(back / 100)} goes back.` : 'Plan ended' };
   },
   async paylink(c, a) { const id = cook(c), u = https(a.link); await change(async tx => { await lock(tx, a.id, { chef: id }); await tx`update bookings set pay_link = ${u} where id = ${a.id}`; }); return { toast: 'Link saved' }; },
   async refunded(c, a) {
@@ -337,10 +414,10 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => {
       const b = await lock(tx, a.id, { chef: id }); if (!['booked', 'done'].includes(b.status) || b.quote?.gmode !== 'cost') throw new Oops('Groceries are part of the price on this booking.');
       const rs = await tx`select parts from receipts where chef_id = ${id} and cat = 'Groceries' and deleted_at is null`; t = rs.flatMap(r => r.parts).filter((p: any) => p.jobId === b.id).reduce((x: number, p: any) => x + p.cents, 0); if (!t) throw new Oops('Add the grocery receipts first.');
-      await tx`update bookings set trued_cents = ${t} where id = ${b.id}`; const total = (await see(tx, id, b.id))(j => calc(j));
-      const w = `Groceries came to ${m(t / 100)}, so your total is now ${m(total.total)}. ${total.due > 0 ? `${m(total.due)} is left to pay.` : 'Nothing is left to pay.'}`; await say(tx, b.id, 'chef', w); await tellClient(tx, b, { key: `true:${b.id}:${t}`, subject: 'Your groceries are settled', text: w, path: '/bookings/' + b.id });
+      await tx`update bookings set trued_cents = ${t} where id = ${b.id}`; const total = (await see(tx, id, b.id))(j => calc(j)), over = await giveBack(tx, id, b.id);
+      const w = `Groceries came to ${m(t / 100)}, so your total is now ${m(total.total)}. ${total.due > 0 ? `${m(total.due)} is left to pay.` : over ? `${m(over / 100)} goes back to you.` : 'Nothing is left to pay.'}`; await say(tx, b.id, 'chef', w); await tellClient(tx, b, { key: `true:${b.id}:${Date.now()}`, subject: 'Your groceries are settled', text: w, path: '/bookings/' + b.id });
     });
-    await closeSessions(a.id);
+    await closeSessions(a.id); await sendRefunds();
     return { toast: `Groceries set to ${m(t / 100)}` };
   },
 
@@ -359,6 +436,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
   async bin(c, a) {
     const id = cook(c), t = pick(a.what, ['receipts', 'menus', 'recipes'], ''); if (!t || !isId(a.id)) throw new Oops('That is not here any more.', 404);
+    if (t === 'recipes' && !a.back) { const [on] = await sql()`select b.client_name, b.date from bookings b join booking_private p on p.booking_id = b.id join menus m on m.id in (b.menu_id, nullif(p.draft->>'menuId', '')::uuid) where b.chef_id = ${id} and b.status in ${sql()(LIVE)} and ${a.id}::uuid = any (m.recipe_ids) order by b.date limit 1`; if (on) throw new Oops(`This is on the menu for ${on.client_name} on ${fd(on.date)}. Their grocery list and allergy checks need it, so change that menu first.`); }
     await sql()`update ${sql()(t)} set deleted_at = ${a.back ? null : new Date()} where id = ${a.id} and chef_id = ${id}`; if (t === 'recipes') await change(tx => refreshMenus(tx, id, a.id));
     const nm = ({ receipts: 'Receipt', menus: 'Menu', recipes: 'Recipe' } as any)[t];
     return a.back ? { toast: nm + ' restored' } : { toast: nm + ' deleted', undo: ['bin', { what: t, id: a.id, back: true }], ...(t === 'receipts' ? {} : { go: t === 'recipes' ? '/kitchen/menus?tab=recipes' : '/kitchen/menus' }) };
@@ -399,7 +477,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     const phone = str(a.phone, 30), sms = a.smsOk === true; if (sms && !e164(phone)) throw new Oops('Add a mobile number to get texts.');
     const row: any = { name, tag: str(a.tag, 140), areas: str(a.areas, 200), bio: str(a.bio, 2000), cuisines: some(a.cuisines, CUIS), services, color: pick(a.color, ['beet', 'leaf', 'ember', 'slate'], 'beet'), from_cents: money(a.from, 'The dinner price'), min_cents: money(a.min, 'The dinner minimum'), prep_from_cents: money(a.prepFrom, 'The meal price'), prep_min_cents: money(a.prepMin, 'The weekly minimum'), travel_cents: money(a.travel, 'The travel fee'), rush_fee_cents: money(a.rushFee, 'The short notice fee'), rush_hours: whole(a.rushHours, 0, 720, 'Short notice hours'), deposit_pct: whole(a.depositPct, 0, 100, 'The deposit'), balance_days: whole(a.balanceDays, 0, 60, 'Balance days'), cancel_days: whole(a.cancelDays, 0, 90, 'The refund cut-off'), blocked: [...new Set((Array.isArray(a.blocked) ? a.blocked : []).filter(isDate))].slice(0, 400).sort() };
     const priv: any = { target_cents: money(a.target, 'Your goal'), mile_cents: money(a.mileCost, 'Your cost a mile', 10), mins: Object.fromEntries(Object.keys(RUNN).map(k => [k, whole(a.mins?.[k], 0, 1440, 'Minutes')])), phone, sms_ok: sms }, pay = { pay: str(a.pay, 300), pay_link: https(a.payLink) };
-    const fresh = !c.chefId;
+    const fresh = !c.chefId; let more = '';
     await change(async tx => {
       let id = c.chefId;
       if (!id) {
@@ -410,10 +488,11 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
         await tellOwner(tx, { key: 'chef:' + id, subject: `${name} wants to cook on Ladle`, text: `${name} (${u.email}) set up a kitchen. Look at their page, then approve it.`, path: '/owner' });
       } else await tx`update chefs set ${tx({ ...row, photo: photo(a.photo, id) })} where id = ${id}`;
       await tx`update chef_private set ${tx({ ...priv, mins: tx.json(priv.mins) })} where chef_id = ${id}`; await tx`update chef_pay set ${tx(pay)} where chef_id = ${id}`;
+      more = await texts(tx, u.id, phone, sms);
     });
-    return { go: '/kitchen', toast: fresh ? 'Your kitchen is ready' : 'Saved' };
+    return { go: '/kitchen', toast: (fresh ? 'Your kitchen is ready.' : 'Saved.') + more };
   },
-  async hide(c, a) { const id = cook(c); await sql()`update chefs set hidden = ${a.on === true} where id = ${id}`; return { toast: a.on ? 'Hidden. Nobody new can book you.' : 'You are taking bookings again' }; },
+  async hide(c, a) { const id = cook(c); await sql()`update chefs set hidden = ${a.on === true} where id = ${id}`; return { toast: a.on ? 'Nobody new can book you now' : 'You are taking bookings again' }; },
   async connect(c) { const id = cook(c); if (!have.stripe()) throw new Oops('Card payments are not set up on this site yet.'); return { url: await connect(id, c.user!.email) }; },
 
   /* owner */
@@ -422,6 +501,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => { const [r] = await tx`update chefs set approved = ${a.on === true} where id = ${a.id} returning id, slug`; plus(r); if (a.on) await tellChef(tx, r.id, { key: 'open:' + r.id, subject: 'Your kitchen is open', text: 'Clients can now find and book you on Ladle.', path: '/chefs/' + r.slug }); });
     return { toast: a.on ? 'Approved. Their page is live.' : 'Their page is off' };
   },
+  async delreview(c, a) { boss(c); if (isId(a.id)) await sql()`update reviews set removed = true where booking_id = ${a.id}`; return { toast: 'Review taken down' }; },
   async domain(c, a) {
     boss(c); if (!isId(a.id)) throw new Oops('That is not here any more.'); const slug = str(a.slug, 40).toLowerCase(), dom = str(a.domain, 200).toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
     if (!/^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/.test(slug) || TAKEN.has(slug)) throw new Oops('Use letters, numbers and dashes for the address.'); if (dom && !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(dom)) throw new Oops('That does not look like a web address.');
@@ -453,7 +533,7 @@ function owed(b: any, kind: string, c: any, amount: any) {
 /** Save the chef's quote form as a draft only they can see. */
 async function keepDraft(tx: Tx, b: any, a: Args) {
   const look = await see(tx, b.chef_id, b.id);
-  const d = look(j => { const w: any = wip(j); return { menuId: w.menuId || '', quote: quoteForm(a.q || {}, thaw(quote(w))), alOk: a.alOk === undefined ? j.draft?.alOk ?? j.alOk ?? '' : str(a.alOk, 500), blindOk: a.blindOk === undefined ? !!(j.draft?.blindOk ?? j.blindOk) : a.blindOk === true }; });
+  const d = look(j => { const w: any = wip(j); return { menuId: w.menuId || '', food: pick(a.food, ['chef', 'host'], w.food), quote: quoteForm(a.q || {}, thaw(quote(w))), alOk: a.alOk === undefined ? j.draft?.alOk ?? j.alOk ?? '' : str(a.alOk, 500), blindOk: a.blindOk === undefined ? !!(j.draft?.blindOk ?? j.blindOk) : a.blindOk === true }; });
   await draftSave(tx, b.id, d); if (a.miles !== undefined && a.miles !== '') await patchPriv(tx, b.id, { miles: num(a.miles, 0, 1000, 'Miles') });
 }
 /** Public menus carry a copy of each dish's name and allergens. Refresh it when a recipe changes. */

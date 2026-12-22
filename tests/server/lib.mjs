@@ -9,12 +9,12 @@ export const sql = postgres(process.env.DATABASE_URL, { max: 4, onnotice() {}, t
 const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false } }).auth.admin;
 export const tag = randomUUID().slice(0, 6), inDays = k => addD(today(), k), uid = randomUUID;
 export { today, addD };
-/** A signed-in person: sign-in goes through the real link page, and the cookies are the app's own. */
+/** A signed-in person: the code goes through the app's own sign-in, and the cookies are the app's own. */
 export async function person(name, email = `${name}-${tag}@example.com`) {
   await admin.createUser({ email, email_confirm: true }); const { data, error } = await admin.generateLink({ type: 'magiclink', email }); if (error) throw error;
   const jar = new Map(), save = r => { for (const c of r.headers.getSetCookie()) { const [a, b] = c.split(';')[0].split(/=(.*)/s); b ? jar.set(a, b) : jar.delete(a); } return r; };
   const go = async (path, o = {}) => save(await fetch((o.base || BASE) + path, { redirect: 'manual', ...o, headers: { origin: o.base || BASE, cookie: [...jar].map(x => x.join('=')).join('; '), ...o.headers } }));
-  const form = new URLSearchParams({ t: data.properties.hashed_token }); const r = await go('/auth/confirm', { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded' } }); if (r.status >= 400 || !jar.size) throw Error('Sign-in failed ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  const r = await go('/api/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, code: data.properties.email_otp }) }); if (r.status >= 400 || !jar.size) throw Error('Sign-in failed ' + r.status + ' ' + (await r.text()).slice(0, 200));
   const token = () => { const raw = [...jar].filter(([a]) => /^sb-.*auth-token(\.\d+)?$/.test(a)).sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(x => decodeURIComponent(x[1])).join(''); return JSON.parse(raw.startsWith('base64-') ? Buffer.from(raw.slice(7), 'base64url') : raw).access_token; };
   const act = async (action, args = {}, path = '/') => { const x = await go('/api/do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, args, path }) }); return { status: x.status, ...(await x.json().catch(() => ({}))) }; };
   const page = async path => (await go('/api/page?path=' + encodeURIComponent(path))).json();
@@ -40,3 +40,5 @@ export async function signed(client, c, o) { const id = await quoted(client, c, 
 export async function booked(client, c, o) { const x = await signed(client, c, o); ok(await client.act('sent', { id: x.id, kind: 'deposit', amount: x.t.dep, method: 'Zelle' })); const [p] = await sql`select id from payments where booking_id = ${x.id}`; ok(await c.act('conf', { id: x.id, pay: p.id })); return x; }
 export const fakes = async (path, body) => (await fetch(FAKES + path, body ? { method: 'POST', body: JSON.stringify(body) } : {})).json();
 export const until = async (fn, what = 'it') => { for (let i = 0; i < 60; i++) { const x = await fn(); if (x) return x; await new Promise(r => setTimeout(r, 100)); } throw Error('Waited too long for ' + what); };
+/** Say this person proved the number is theirs, without typing the code. */
+export const proved = (p, phone) => sql`insert into phones (user_id, phone, verified_at) values (${p.id}, ${'+1' + phone.replace(/\D/g, '')}, now()) on conflict (user_id, phone) do update set verified_at = now()`;
