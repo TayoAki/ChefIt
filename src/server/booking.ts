@@ -27,10 +27,15 @@ export const say = (tx: Tx, id: string, by: 'client' | 'chef', body: string) => 
 
 /** Hold the days this booking needs. The database refuses a day another booking already has. */
 export async function hold(tx: Tx, b: any) {
+  if (b.service === 'order') {
+    // An order shares its day. The database counts them and refuses one too many.
+    const [had] = await tx`select date from order_days where booking_id = ${b.id}`; if (had?.date === b.date) return;
+    await tx`delete from order_days where booking_id = ${b.id}`; await tx`insert into order_days (booking_id, chef_id, date) values (${b.id}, ${b.chef_id}, ${b.date})`; return;
+  }
   await tx`delete from chef_dates where booking_id = ${b.id}`;
   for (const date of dates(b)) await tx`insert into chef_dates (chef_id, date, booking_id) values (${b.chef_id}, ${date}, ${b.id})`;
 }
-export const free = (tx: Tx, id: string) => tx`delete from chef_dates where booking_id = ${id}`;
+export const free = async (tx: Tx, id: string) => { await tx`delete from chef_dates where booking_id = ${id}`; await tx`delete from order_days where booking_id = ${id}`; };
 export const step = (tx: Tx, id: string, status: string) => tx`update bookings set status = ${status} where id = ${id}`;
 
 /** Move Approved to Booked once the deposit is in. */
@@ -38,8 +43,10 @@ export async function settle(tx: Tx, chefId: string, id: string) {
   const look = await see(tx, chefId, id), r = look(j => ({ status: j.status, c: calc(j), j }));
   if (r.status !== 'approved' || cents(r.c.held) < cents(r.c.dep)) return false;
   await step(tx, id, 'booked');
-  const day = fd(r.j.date, { weekday: 'long', month: 'long', day: 'numeric' }), [b] = await tx`select client_id, client_name from bookings where id = ${id}`, [c] = await tx`select name from chefs where id = ${chefId}`, [a] = await tx`select id from agreements where booking_id = ${id} and not void`;
-  await tellClient(tx, b, { key: `booked:${a?.id || id}`, subject: 'You are booked', text: `${c.name} has your deposit. ${day} is yours.`, path: '/bookings/' + id });
+  const day = fd(r.j.date, { weekday: 'long', month: 'long', day: 'numeric' }), [b] = await tx`select client_id, client_name, service, how from bookings where id = ${id}`, [c] = await tx`select c.name, p.pickup_at from chefs c join chef_private p on p.chef_id = c.id where c.id = ${chefId}`, [a] = await tx`select id from agreements where booking_id = ${id} and not void`;
+  // The pickup address is somebody's home, so it goes out only now.
+  const at = b.service === 'order' && b.how === 'pickup' ? c.pickup_at : ''; if (at) await tx`update bookings set address = ${at} where id = ${id}`;
+  await tellClient(tx, b, { key: `booked:${a?.id || id}`, subject: b.service === 'order' ? 'Your order is confirmed' : 'You are booked', text: b.service === 'order' ? `${c.name} has your payment and will have your order ready on ${day}.${at ? ` Pick it up at ${at}.` : ''}` : `${c.name} has your deposit. ${day} is yours.`, path: '/bookings/' + id });
   await tellChef(tx, chefId, { key: `booked:chef:${a?.id || id}`, subject: `${b.client_name} is booked`, text: `${b.client_name}'s deposit is in. ${day} is booked.`, path: '/kitchen/jobs/' + id });
   return true;
 }
@@ -86,8 +93,8 @@ export async function refundDue(tx: Tx, id: string, amount: number, only?: strin
 export async function end(tx: Tx, b: any, by: 'client' | 'chef') {
   if (!['new', 'quoted', 'changes', 'approved', 'booked'].includes(b.status)) throw new Oops('This booking is already closed.');
   const look = await see(tx, b.chef_id, b.id), back = look(j => cents(owedBack(j, by)));
-  if (by === 'client' && ['approved', 'booked'].includes(b.status) && b.date < today()) throw new Oops('The date has passed. Message the chef instead.');
-  if (by === 'chef' && b.status === 'booked' && b.date < today()) throw new Oops(b.service === 'prep' ? 'This plan has started. Open Money and end it early, so only the weeks you have not cooked go back.' : 'That date has passed. Mark it as served, or give money back under Money.');
+  if (by === 'client' && ['approved', 'booked'].includes(b.status) && b.date < today()) throw new Oops('The date has passed. Send a message instead.');
+  if (by === 'chef' && b.status === 'booked' && b.date < today()) throw new Oops(b.service === 'prep' ? 'This plan has started. Open Money and end it early, so only the weeks you have not cooked go back.' : 'That date has passed. Mark it as done, or give money back under Money.');
   await tx`update bookings set status = ${by === 'client' ? 'cancelled' : 'declined'}, cancelled_by = ${by}, cancelled_at = now() where id = ${b.id}`;
   await free(tx, b.id);
   if (back > 0) await refundDue(tx, b.id, back);

@@ -21,6 +21,7 @@ export const asUser = <T>(user: { id: string } | null, fn: (tx: Tx) => Promise<T
 export const change = async <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => {
   try { return await sql().begin(fn) as T; } catch (e: any) {
     if (e?.code === '23505' && e.constraint_name === 'chef_dates_pkey') throw new Oops('That date was just taken. Pick another.', 409);
+    if (e?.constraint_name === 'order_day_full') throw new Oops('That day is full now. Pick another.', 409);
     throw e;
   }
 };

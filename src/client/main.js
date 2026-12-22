@@ -1,14 +1,16 @@
 /* Wakes up the page the server drew: buttons, forms, live updates. Every change goes to the server, which decides. */
 import { S, all, blank, chef, job, me, myJobs } from '../core/state.js';
-import { h, n, r2, pd, ds, today, slug, plural, uid } from '../core/util.js';
-import { AL, CUIS, EQUIP, RUNN, TAX } from '../core/facts.js';
-import { dates, units, wip, profit } from '../core/maths.js';
-import { busy, groceries, qty } from '../core/safety.js';
+import { h, m, n, r2, pd, ds, today, slug, plural, uid } from '../core/util.js';
+import { AL, CUIS, EQUIP, KINDS, RUNN, TAX, TRADE } from '../core/facts.js';
+import { dates, isOrder, line, units, wip, profit } from '../core/maths.js';
+import { busy, detect, groceries, qty, shut } from '../core/safety.js';
 import { go } from '../core/routes.js';
 import { get, v, clearF, picked, safeUrl, ico, sums } from '../ui/draw.js';
-import { qForm, qPrev, qTot } from '../ui/chef.js';
+import { labelText } from '../core/words.js';
+import { howOf } from '../ui/client.js';
+import { qForm, qPrev, qRows, qTot } from '../ui/chef.js';
 import { bubbles, T } from '../ui/messages.js';
-import { draw, drawSheet as sheetHtml, prepare } from '../ui/render.js';
+import { draw, drawSheet as sheetHtml, prepare, readCart } from '../ui/render.js';
 import { act, post, reload, here, sendPhoto, draftMenu } from './api.js';
 
 const $ = q => document.querySelector(q), page = JSON.parse($('#state').textContent);
@@ -21,7 +23,7 @@ const set = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = h
 function showSheet() {
   const d = $('#sheet'); if (!S.sheet) { if (d.open) d.close(); return; }
   const x = sheetHtml(); if (!x) { S.sheet = null; if (d.open) d.close(); return; }
-  set(d, `<button class="rnd" data-a="shut" aria-label="Close">${ico('x')}</button>${x}`); if (!d.open) d.showModal();
+  const at = d.contains(document.activeElement) ? document.activeElement.id || '' : '', y = d.scrollTop; set(d, `<button class="rnd" data-a="shut" aria-label="Close">${ico('x')}</button>${x}`); if (!d.open) d.showModal(); else if (at) { document.getElementById(at)?.focus({ preventScroll: true }); d.scrollTop = y; }
 }
 /** How to find the same control again after the screen is redrawn. */
 const mark = e => !e?.closest?.('#view,#tabs') ? '' : e.id ? '#' + CSS.escape(e.id) : e.type === 'radio' ? `input[name="${e.name}"][value="${CSS.escape(e.value)}"]` : !e.dataset.a ? '' : e.dataset.a.startsWith('cm:') ? `[data-a^="${e.dataset.a.split(':').slice(0, 2).join(':')}:"]` : `[data-a="${CSS.escape(e.dataset.a)}"]`;
@@ -65,17 +67,22 @@ function seen() { const side = view === 'chat' ? 'client' : view === 'reply' ? '
 /* ---------- the booking form ---------- */
 const saveBook = () => { if (view !== 'book') return; try { sessionStorage.setItem('book:' + id, JSON.stringify({ f: Object.fromEntries(Object.entries(S.f).filter(([k]) => k.startsWith('b_'))), bs: S.bs })); } catch {} };
 const bookStart = () => { S.f.b_id ||= uid(); };
+/** The order someone is putting together stays with the page until it is sent. */
+const saveCart = () => { try { sessionStorage.setItem('cart:' + (view === 'book' || view === 'chef' ? id : ''), JSON.stringify(S.f.b_cart || [])); } catch {} };
+const sameLine = (a, b) => a.id === b.id && a.s === b.s && a.f === b.f && a.t === b.t;
 const stepMsg = k => {
-  const c = chef(id), nm = c.name.split(' ')[0], d = v('b_date');
-  if (k === 1) { if (!d || d < today()) return 'Pick a date first.'; const hit = dates({ service: v('b_sv'), date: d, weeks: v('b_weeks') }).find(x => busy(id, x)); if (hit) return hit === d ? 'That date is taken. Pick another.' : 'The chef is busy on one of those weeks. Pick another start or fewer weeks.'; if (n(v('b_guests')) < 1) return 'How many people are eating?'; }
-  if (k === 3 && !String(v('b_addr')).trim()) return `Add the address where ${nm} will cook.`;
+  const c = chef(id), nm = c.name.split(' ')[0], d = v('b_date'), o = v('b_sv') === 'order';
+  if (k === 0 && o && !(S.f.b_cart || []).length) return String(v('b_cus')).trim() ? 'Tap “Add to my order” so your request is included.' : 'Add something to your order first.';
+  if (k === 1 && o) { if (!d) return 'Pick a date first.'; const no = shut(c, d); if (no) return no === 'soon' ? `${nm} needs more time than that. Pick a later date.` : no === 'full' ? 'That day is full. Pick another.' : 'That day is closed. Pick another.'; const t = v('b_time'); return t < c.openFrom || t > c.openTo ? 'Pick a time inside the opening hours.' : ''; }
+  if (k === 1) { if (!d || d < today()) return 'Pick a date first.'; const hit = dates({ service: v('b_sv'), date: d, weeks: v('b_weeks') }).find(x => busy(id, x)); if (hit) return hit === d ? 'That date is taken. Pick another.' : 'One of those weeks is not free. Pick another start or fewer weeks.'; if (n(v('b_guests')) < 1) return 'How many people are eating?'; }
+  if (k === 3 && !String(v('b_addr')).trim() && !(o && howOf(c) === 'pickup')) return o ? 'Add the address for the delivery.' : v('b_sv') === 'event' ? 'Add the address of the event.' : v('b_sv') === 'class' ? 'Add the address for the class.' : `Add the address where ${nm} will cook.`;
   if (k === 4) { if (!get('b_name').trim()) return 'Add your name.'; if (!S.user && !/^\S+@\S+\.\S+$/.test(get('b_email').trim())) return 'Add your email so we can send your quote.'; if (get('b_sms', false) === true && get('b_phone').replace(/\D/g, '').length < 10) return 'Add a mobile number to get texts.'; }
   return '';
 };
 const step = k => { S.bs = k; S.err = ''; saveBook(); render(); top0(); const t = $('#view h1'); if (t) { t.tabIndex = -1; t.focus({ preventScroll: true }); } };
 function sendBook() {
-  const p = v('b_sv') === 'prep';
-  return run('book', { id: S.f.b_id, chefId: id, service: v('b_sv'), date: v('b_date'), time: v('b_time'), guests: n(v('b_guests')), meals: p ? n(v('b_meals')) : 1, weeks: p ? n(v('b_weeks')) : 1, menuId: v('b_menu'), name: v('b_name'), phone: v('b_phone'), address: v('b_addr'), area: v('b_area'), allergies: AL.filter(a => v('b_al_' + slug(a))), other: v('b_other'), severe: v('b_sev') === 'yes', diet: v('b_diet'), equip: EQUIP.filter(a => v('b_eq_' + slug(a))), food: v('b_food'), gear: v('b_gear'), occasion: v('b_occ'), budget: n(v('b_budget')), notes: v('b_notes'), sms: v('b_sms') === true }, () => { try { sessionStorage.removeItem('book:' + id); } catch {} });
+  const p = v('b_sv') === 'prep', o = v('b_sv') === 'order';
+  return run('book', { ...(o ? { items: S.f.b_cart, how: howOf(chef(id)) } : {}), id: S.f.b_id, chefId: id, service: v('b_sv'), date: v('b_date'), time: v('b_time'), guests: n(v('b_guests')), meals: p ? n(v('b_meals')) : 1, weeks: p ? n(v('b_weeks')) : 1, menuId: v('b_menu'), name: v('b_name'), phone: v('b_phone'), address: v('b_addr'), area: v('b_area'), allergies: AL.filter(a => v('b_al_' + slug(a))), other: v('b_other'), severe: v('b_sev') === 'yes', diet: v('b_diet'), equip: EQUIP.filter(a => v('b_eq_' + slug(a))), food: v('b_food'), gear: v('b_gear'), occasion: v('b_occ'), budget: n(v('b_budget')), notes: v('b_notes'), sms: v('b_sms') === true }, () => { try { sessionStorage.removeItem('book:' + id); sessionStorage.removeItem('cart:' + id); } catch {} });
 }
 
 /* ---------- signing in ---------- */
@@ -85,14 +92,29 @@ async function sendCode(email) {
 
 /* ---------- buttons ---------- */
 const tabUrl = t => { const u = new URL(location.href); t ? u.searchParams.set('tab', t) : u.searchParams.delete('tab'); u.searchParams.delete('stripe'); history.replaceState(null, '', u); };
+/** The lines on the quote being written, ready to change. */
+const qItems = () => S.f.q_items ||= qRows(wip(job(id))).map(l => ({ ...l }));
 const quoteArgs = () => { const j = job(id), q = qForm(wip(j)); return { id, q, alOk: get('q_ok', undefined), blindOk: get('q_blind', undefined), miles: get('q_miles', undefined), food: get('q_food', undefined) }; };
 const A = {
-  inc: (k, d, lo) => { const e = document.getElementById(k); e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
+  addto: k => {
+    const x = S.d.menus[k], l = line(x, { s: v('i_s'), f: v('i_f'), t: v('i_t'), q: v('i_q', x.minQty) }), y = { id: k, s: l.s, f: l.f, t: l.t, q: l.q }, near = (view === 'chef' || view === 'book') && id === x.chefId;
+    let cart = near ? S.f.b_cart || [] : []; if (!near) try { cart = readCart(sessionStorage.getItem('cart:' + x.chefId), x.chefId); } catch {}
+    const had = cart.find(z => sameLine(z, y)); if (had) had.q = Math.min(500, had.q + y.q); else cart.push(y); S.sheet = null;
+    if (!near) return location.assign(go('book-' + x.chefId, 'cart=' + encodeURIComponent(JSON.stringify(cart))));
+    S.f.b_cart = cart; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order');
+  },
+  addcus: () => { const t = get('b_cus').trim(); if (!t) return toast('Say what you would like made'); (S.f.b_cart ||= []).push({ id: '', s: '', f: '', t, q: 1 }); S.f.b_cus = ''; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order'); },
+  oneup: i => { S.f.b_cart[+i].q = Math.min(500, S.f.b_cart[+i].q + 1); saveCart(); saveBook(); render(); },
+  less: i => { const l = S.f.b_cart[+i], lo = n(S.d.menus[l.id]?.minQty) || 1; l.q > lo ? l.q-- : S.f.b_cart.splice(+i, 1); saveCart(); saveBook(); render(); },
+  zadd: () => { (S.f.mn_z ||= []).push({ n: '', p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|mn_z"]')].at(-1)?.focus(); }, zdel: i => { S.f.mn_z.splice(+i, 1); render(); },
+  qdel: i => { qItems().splice(+i, 1); render(); }, qcus: () => { qItems().push({ id: '', n: '', u: '', s: '', f: '', t: '', q: 1, p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|q_items"]')].at(-1)?.focus(); },
+  copylabel: k => { const x = S.d.menus[k], rs = (x.recipeIds || []).map(r => S.d.recipes[r]).filter(Boolean); copy(labelText(x, rs, [...new Set(rs.flatMap(r => detect(r)))], me()), 'Label text copied'); },
+  inc: (k, d, lo) => { const e = document.getElementById(k); if (/^i_/.test(k)) { S.f[k] = String(Math.min(500, Math.max(n(lo), n(e.value) + n(d)))); return showSheet(); } e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
   day: (k, d) => { S.f[k] = d; S.err = ''; saveBook(); render(); }, cm: (d, cur) => { const x = pd(cur + '-01'); x.setMonth(x.getMonth() + +d); S.cm = ds(x).slice(0, 7); render(); },
-  sheet: (k, x) => { S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
+  sheet: (k, x) => { if (k === 'menu') clearF('i_'); S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
   filt: (k, x) => { S.f[k] = v(k) === x ? 'any' : x; render(); }, clearx: () => { clearF('x_'); S.sheet = null; render(); }, search: () => { S.sheet = null; render(); top0(); },
   bnext: () => { const e = stepMsg(S.bs); if (e) return fail(e); step(S.bs + 1); }, bback: () => step(Math.max(0, S.bs - 1)), bgo: k => step(+k),
-  bsend: () => { for (const k of [1, 3, 4]) { const e = stepMsg(k); if (e) { S.bs = k; return fail(e); } } saveBook(); if (S.user) return sendBook(); if (S.f.si_to && S.f.si_to === get('b_email').trim().toLowerCase()) { S.err = ''; S.sheet = ['code']; return render(); } sendCode(get('b_email')); },
+  bsend: () => { for (const k of [0, 1, 3, 4]) { const e = stepMsg(k); if (e) { S.bs = k; return fail(e); } } saveBook(); if (S.user) return sendBook(); if (S.f.si_to && S.f.si_to === get('b_email').trim().toLowerCase()) { S.err = ''; S.sheet = ['code']; return render(); } sendCode(get('b_email')); },
   resend: () => { S.f.si_email = S.f.si_to; S.f.si_to = ''; S.err = ''; render(); }, signout: () => post('/api/signin', {}, 'DELETE').then(() => leave('/', 'Signed out'), e => toast(e.message)),
   wk: k => { S.wk = Math.max(0, S.wk + +k); render(); }, jt: t => { S.jt = t; S.err = ''; clearF('q_'); tabUrl(t === 'overview' ? '' : t); render(); }, per: p => { S.per = p; render(); }, set: (k, x) => { S.f[k] = x; tabUrl(['now', 'menus', 'all'].includes(x) ? '' : x); render(); },
   star: k => { S.f.rv_s = +k; render(); }, review: () => { const s = n(v('rv_s', S.d.reviews[id]?.stars)); if (!s) return toast('Tap a star first'); run('review', { id, stars: s, text: get('rv_t') }, () => clearF('rv_')); },
@@ -103,7 +125,7 @@ const A = {
   cancel: (_, back) => { S.sheet = null; run('cancel', { id, back: +back }, top0); }, decline: () => run('decline', { id }), refunded: () => run('refunded', { id }), archive: () => run('archive', { id }), repeat: k => run('repeat', { id: k }),
   fill: (_, k) => { S.f.msg = T[k](job(id)); S.f.say = k; $('#bar')._h = ''; render(); $('#msg').focus(); }, tmsg: (_, k) => location.assign(go('reply-' + id, 'say=' + k)),
   copymsg: () => { const t = get('msg').trim() || [...document.querySelectorAll('.msgs .me')].at(-1)?.firstChild?.textContent; t ? copy(t, 'Copied. Paste it into a text.') : toast('Write a message first'); },
-  editjob: () => run('editjob', { id, date: get('e_date'), time: get('e_time'), guests: n(get('e_guests')), meals: n(get('e_meals', 1)), weeks: n(get('e_weeks', 1)), area: get('e_area'), address: get('e_addr'), miles: get('e_miles'), allergies: picked('e_al', AL), other: get('e_other'), severe: get('e_sev', false) === true }, () => clearF('e_')),
+  editjob: () => run('editjob', { id, how: get('e_how', undefined), date: get('e_date'), time: get('e_time'), guests: n(get('e_guests')), meals: n(get('e_meals', 1)), weeks: n(get('e_weeks', 1)), area: get('e_area'), address: get('e_addr'), miles: get('e_miles'), allergies: picked('e_al', AL), other: get('e_other'), severe: get('e_sev', false) === true }, () => clearF('e_')),
   label: x => { const [, k, state] = x.split('|'); S.sheet = null; run('label', { id, k, state }); },
   aicheck: async () => { if (S.ai['c' + id]) return; S.ai['c' + id] = 1; render(); await run('aicheck', { id }); delete S.ai['c' + id]; render(); },
   hand: () => { const to = get('ho'); if (!to) return toast('Choose a chef first'); run('hand', { id, to }); }, useprice: t => { S.f.q_price = t; render(); },
@@ -113,7 +135,7 @@ const A = {
   resetg: () => run('resetg', { id }), done: () => run('done', { id }, () => { S.jt = 'profit'; tabUrl('profit'); }), hrs: () => run('hrs', { id, hours: n(get('jh')), miles: n(get('jmi')) }, () => { clearF('jh'); clearF('jmi'); }),
   true: () => run('true', { id }), conf: (_, pay) => run('conf', { id, pay }), notcome: (_, pay) => run('notcome', { id, pay }), unrec: (_, pay) => run('unrec', { id, pay }), endplan: (_, k) => run('endplan', { id, weeks: +k }), giveback: () => { const a = n(get('gb_a')); if (!a) return toast('Enter the amount'); run('giveback', { id, amount: a }, () => clearF('gb_')); }, delreview: k => run('delreview', { id: k }), phoneagain: () => run('phoneagain', {}, () => clearF('pc_')), phoneoff: () => run('phoneagain', { off: true }, () => clearF('pc_')), rec: () => { const a = n(get('rp_a')); if (!a) return toast('Enter the amount'); run('rec', { id, amount: a, kind: get('rp_k'), method: get('rp_m') }, () => clearF('rp_')); },
   paylink: () => { const u = get('jl').trim(); if (u && !safeUrl(u)) return toast('Paste a full https:// link'); run('paylink', { id, link: u }, () => clearF('jl')); },
-  split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), use = on.length > 1 ? on : js.filter(j => ['booked', 'approved'].includes(j.status)), sum = use.reduce((a, j) => a + units(j), 0); if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * units(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
+  split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), use = on.length > 1 ? on : js.filter(j => ['booked', 'approved'].includes(j.status)), sum = use.reduce((a, j) => a + units(j), 0) || 1; if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * units(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
   delrec: k => run('bin', { what: 'receipts', id: k }), delmenu: k => run('bin', { what: 'menus', id: k }), delrcp: k => run('bin', { what: 'recipes', id: k }),
   rowadd: () => { S.f.r_rows.push({ q: '', u: '', n: '', a: 'Produce', c: '' }); render(); [...document.querySelectorAll('.ingr .n')].at(-1).focus(); }, rowdel: k => { S.f.r_rows.splice(+k, 1); render(); },
   hide: on => run('hide', { on: !!on }), connect: () => run('connect', {}), openchef: (k, on) => run('openchef', { id: k, on: !!on }), domain: k => run('domain', { id: k, slug: get('o_s_' + k), domain: get('o_d_' + k) }, () => clearF('o_')),
@@ -131,12 +153,13 @@ const SUB = {
   phonecode: () => run('phonecode', { code: get('pc_code') }, () => clearF('pc_')),
   msg: async (_, side) => { const t = get('msg').trim(); if (!t || busyNow) return; const say = S.f.say || ''; await run('msg', { id, side, text: t, way: side === 'chef' && say === 'way', rebook: side === 'chef' && (say === 'rebook' || /hold a date/.test(t)) }, () => { S.f.msg = ''; S.f.say = ''; $('#msg').value = ''; $('#bar')._h = ''; tabUrl(''); }); $('#msg')?.focus(); scrollTo(0, document.body.scrollHeight); },
   receipt: () => { if (S.ph.rc_p?.busy) return fail('Wait for the photo to finish.'); run('receipt', { store: get('rc_s'), total: n(get('rc_t')), cat: get('rc_c'), date: get('rc_d') || today(), photo: v('rc_p'), jobId: id, parts: [...document.querySelectorAll('[id^=rs_]')].map(e => ({ jobId: e.id.slice(3), amt: r2(n(e.value)) })).filter(p => p.amt > 0) }); },
-  menu: () => { if (S.ph.mn_ph?.busy) return fail('Wait for the photo to finish.'); const old = S.d.menus[id] || {}; run('menu', { id, name: get('mn_n'), service: get('mn_s'), price: n(get('mn_p')), desc: get('mn_d'), hidden: get('mn_hid', false) === true, recipeIds: all('recipes', r => r.chefId === me().id).filter(r => get('mr_' + r.id, false) === true).map(r => r.id), img: v('mn_img', old.img || (old.name ? '' : 'table')), photo: v('mn_ph', old.photo || '') }); },
+  menu: () => { if (S.ph.mn_ph?.busy) return fail('Wait for the photo to finish.'); const old = S.d.menus[id] || {}, o = get('mn_s') === 'order'; run('menu', { id, ...(o ? { unit: get('mn_u'), minQty: n(get('mn_q')) || 1, flavors: get('mn_f').split(',').map(x => x.trim()).filter(Boolean), sizes: (S.f.mn_z || []).filter(z => String(z.n).trim() || n(z.p)).map(z => ({ n: String(z.n).trim() || 'Regular', p: n(z.p), x: n(z.x) || 1 })) } : {}), name: get('mn_n'), service: get('mn_s'), price: n(get('mn_p', 0)), desc: get('mn_d'), hidden: get('mn_hid', false) === true, recipeIds: all('recipes', r => r.chefId === me().id).filter(r => get('mr_' + r.id, false) === true).map(r => r.id), img: v('mn_img', old.img || (old.name ? '' : 'table')), photo: v('mn_ph', old.photo || '') }); },
   recipe: () => run('recipe', { id, name: get('r_n'), course: get('r_c'), serves: n(get('r_s')), allergens: picked('r_al', AL), steps: get('r_st'), ing: S.f.r_rows.filter(i => String(i.n).trim()).map(i => ({ q: n(i.q), u: i.u, n: i.n, a: i.a, c: n(i.c) })) }),
   chef: k => {
     if (S.ph.c_ph?.busy) return fail('Wait for the photo to finish.'); const p = 'c_' + k + '_', x = Object.fromEntries(['name', 'tag', 'areas', 'bio', 'pay', 'phone'].map(y => [y, get(p + y)])), old = me() || {};
-    for (const y of ['from', 'min', 'prepFrom', 'prepMin', 'travel', 'rushFee', 'rushHours', 'target', 'mileCost', 'depositPct', 'balanceDays', 'cancelDays']) x[y] = n(get(p + y));
-    run('chef', { ...x, services: ['dinner', 'prep'].filter(y => get(p + 'sv_' + y, false) === true), cuisines: picked(p + 'cu', CUIS), color: v(p + 'color', old.color || 'beet'), smsOk: get(p + 'sms', false) === true, payLink: document.getElementById(p + 'payLink') ? get(p + 'payLink') : old.payLink || '', blocked: get(p + 'blocked').split(/[,\s]+/).filter(Boolean), mins: Object.fromEntries(Object.keys(RUNN).map(y => [y, n(get(p + 'mn_' + y))])), photo: v('c_ph', old.photo || '') });
+    for (const y of ['from', 'min', 'prepFrom', 'prepMin', 'travel', 'rushFee', 'rushHours', 'target', 'mileCost', 'depositPct', 'balanceDays', 'cancelDays', 'eventFrom', 'eventMin', 'classFrom', 'classMin', 'orderMin', 'delivery', 'leadDays', 'ordersADay']) if (document.getElementById(p + y)) x[y] = n(get(p + y)); else if (old[y] !== undefined) x[y] = old[y];
+    for (const y of ['trade', 'kitchen', 'homeId', 'homePhone', 'pickupAt', 'area', 'openFrom', 'openTo']) x[y] = document.getElementById(p + y) ? get(p + y) : v(p + y, old[y] ?? (y === 'trade' ? 'chef' : '')); for (const y of ['pickup', 'delivers', 'instant']) x[y] = get(p + y, old[y] ?? y !== 'delivers') === true; x.openDays = document.getElementById(p + 'od_0') ? [0, 1, 2, 3, 4, 5, 6].filter(y => get(p + 'od_' + y, false) === true) : old.openDays;
+    run('chef', { ...x, services: KINDS.filter(y => get(p + 'sv_' + y, false) === true), cuisines: picked(p + 'cu', CUIS), color: v(p + 'color', old.color || 'beet'), smsOk: get(p + 'sms', false) === true, payLink: document.getElementById(p + 'payLink') ? get(p + 'payLink') : old.payLink || '', blocked: get(p + 'blocked').split(/[,\s]+/).filter(Boolean), mins: Object.fromEntries([...Object.keys(RUNN), 'o_shop', 'o_cook', 'o_serve', 'o_drive', 'o_clean'].map(y => [y, document.getElementById(p + 'mn_' + y) ? n(get(p + 'mn_' + y)) : old.mins?.[y]]).filter(y => y[1] !== undefined)), photo: v('c_ph', old.photo || '') });
   },
   ai: async () => {
     if (S.ai[id]?.busy) return; const cnt = n(get('a_n')); for (const k of ['a_style', 'a_n', 'a_srv', 'a_cost', 'a_oth', 'a_diet', 'a_ad']) S.f[k] = get(k, ''); const avoid = picked('a_al', AL); for (const a of AL) S.f['a_al_' + slug(a)] = avoid.includes(a);
@@ -154,8 +177,9 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('submit', e => { if (!e.target.dataset.s) return; e.preventDefault(); const s = e.target.dataset.s, i = s.indexOf(':'), k = i < 0 ? s : s.slice(0, i); SUB[k]?.(...(k === 'code' ? [s.slice(i + 1)] : s.split(':').slice(1))); });
 document.addEventListener('input', e => {
-  const t = e.target; if (t.dataset.row) { const [k, f] = t.dataset.row.split('|'); S.f.r_rows[k][f] = t.value; } else if (t.dataset.g) S.f[t.dataset.g] = t.value; else if (t.id && t.type !== 'file') S.f[t.id] = t.type === 'checkbox' ? t.checked : t.value;
-  if ($('#qprev') && t.id?.startsWith('q_')) { const j = wip(job(id)); $('#qprev').innerHTML = qPrev(j); $('#qsum').innerHTML = sums(j, qForm(j)); $('#qtot').innerHTML = qTot(j); }
+  const t = e.target; if (t.dataset.row) { const [k, f, w] = t.dataset.row.split('|'); (w === 'q_items' ? qItems() : S.f[w || 'r_rows'])[k][f] = t.value; } else if (t.dataset.g) S.f[t.dataset.g] = t.value; else if (t.id && t.type !== 'file') S.f[t.id] = t.type === 'checkbox' ? t.checked : t.value;
+  if ($('#isum') && /^i_q$/.test(t.id)) { const x = S.d.menus[S.sheet?.[1]]; if (x) { const l = line(x, { s: v('i_s'), q: v('i_q', x.minQty) }); $('#isum').textContent = m(l.p * l.q); } }
+  if ($('#qprev') && (t.id?.startsWith('q_') || t.dataset.row?.endsWith('q_items'))) { const j = wip(job(id)); $('#qprev').innerHTML = qPrev(j); $('#qsum').innerHTML = sums(j, qForm(j)); $('#qtot').innerHTML = qTot(j); }
   if (t.id === 'j_q') render(); saveBook();
 });
 document.addEventListener('change', e => {
@@ -165,9 +189,12 @@ document.addEventListener('change', e => {
   if (t.dataset.ck) { const k = t.dataset.ck.split('|')[1]; (S.d.jobs[id].checks ||= {})[k] = t.checked; quiet('check', { id, k, on: t.checked }); return render(); }
   if (t.dataset.visit) return quiet('visit', { id, date: t.dataset.visit.split('|')[1], on: t.checked });
   if (t.id === 'q_food') return run('saveq', quoteArgs(), () => clearF('q_'));
+  if (t.id === 'q_add') { const x = S.d.menus[t.value]; if (x) qItems().push(line({ ...x, id: t.value })); delete S.f.q_add; return render(); }
+  if (/^i_/.test(t.dataset.g || t.id)) return showSheet();
+  if (/^c_.*_trade$/.test(t.id)) { const p = t.id.slice(0, -5); if (id === 'new') { for (const k of KINDS) S.f[p + 'sv_' + k] = TRADE[t.value][2].includes(k); for (const k of ['depositPct', 'cancelDays', 'balanceDays']) delete S.f[p + k]; } return render(); }
   if (t.id === 'jm') { clearF('q_'); delete S.f.jm; return run('menufor', { id, menuId: t.value }); }
   if (/^pm_/.test(t.id)) { const k = t.id.slice(3), x = t.value; delete S.f[t.id]; return run('permit', { id, k, v: x }); }
-  if (t.dataset.re !== undefined || /^(b_(sv|menu)|a_sv)$/.test(t.dataset.g)) render(); else if (/^b_weeks$/.test(t.id)) render();
+  if (t.dataset.re !== undefined || /^(b_(sv|menu|how)|a_sv|g_t|c_.*_kitchen)$/.test(t.dataset.g)) render(); else if (/^b_weeks$/.test(t.id)) render();
 });
 document.addEventListener('focusout', () => setTimeout(() => { if (dirty && !typing()) render(); }, 60));
 document.addEventListener('toggle', e => { if (e.target.dataset?.k) S.op[e.target.dataset.k] = e.target.open; }, true);
@@ -175,14 +202,14 @@ $('#sheet').addEventListener('close', () => { S.sheet = null; S.err = ''; }); $(
 addEventListener('pageshow', e => { if (e.persisted) { lock(false); refresh(true); } });
 
 /* ---------- start ---------- */
-if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } } catch {} render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
-else if (view === 'explore') { try { Object.assign(S.f, JSON.parse(sessionStorage.getItem('find') || '{}')); } catch {} render(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
+if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } else if (x && new URLSearchParams(location.search).get('cart')) Object.assign(S.f, x.f, { b_cart: S.f.b_cart, b_sv: S.f.b_sv }); } catch {} S.f.b_cart = readCart(JSON.stringify(S.f.b_cart || []), id); saveCart(); render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
+else if (view === 'chef') { try { S.f.b_cart = readCart(sessionStorage.getItem('cart:' + id), id); } catch {} render(); } else if (view === 'explore') { try { Object.assign(S.f, JSON.parse(sessionStorage.getItem('find') || '{}')); } catch {} render(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
 try { const x = JSON.parse(sessionStorage.getItem('toast') || 'null'); sessionStorage.removeItem('toast'); if (x) toast(...x); } catch {}
 { const q = new URLSearchParams(location.search), paid = view === 'booking' && q.get('paid'), st = q.get('stripe');
   if (paid) toast((job(id)?.payments || []).some(p => !p.ok && p.card) ? 'Your payment is on its way' : 'Payment received. Thank you.'); if (st) toast(st === 'ready' ? 'Stripe is connected' : 'Stripe needs a little more from you');
   if (paid || st || q.get('say')) history.replaceState(null, '', location.pathname); }
 seen(); if (view === 'chat' || view === 'reply') scrollTo(0, document.body.scrollHeight);
-if (S.user && !['signin', 'account', 'book', 'explore', 'chef', 'recipe', 'menu', 'receipt', 'draft', 'profile', 'terms', 'privacy', 'gone'].includes(view)) {
+if (S.user && !['signin', 'account', 'book', 'explore', 'chef', 'recipe', 'menu', 'receipt', 'draft', 'profile', 'terms', 'privacy', 'start', 'gone'].includes(view)) {
   const every = ['chat', 'reply'].includes(view) ? 6000 : 30000; setInterval(() => { if (!document.hidden && !busyNow && !S.sheet) refresh(); }, every); document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 }
 document.documentElement.dataset.ready = '1';

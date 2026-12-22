@@ -66,7 +66,7 @@ export async function checkout(o: { booking: any; kind: string; cents: number; n
     success_url: `${o.back}/api/stripe/return?p=${row.id}`, cancel_url: `${o.back}/bookings/${b.id}`,
   }, { ...opts, idempotencyKey: 'pay-' + row.id }).catch(async e => {
     await sql()`update payments set status = 'failed' where id = ${row.id}`;
-    if (lost(e)) { await dropAccount(o.account); throw new Oops('This chef does not take cards right now. Use another way to pay.'); } throw e;
+    if (lost(e)) { await dropAccount(o.account); throw new Oops('Cards are not taken here right now. Use another way to pay.'); } throw e;
   });
   await sql()`update payments set stripe_session = ${s.id} where id = ${row.id}`;
   return s.url!;

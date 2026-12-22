@@ -1,0 +1,79 @@
+/* Bakers and anyone who sells food to order: items and sizes, several orders a day, pickup and delivery, paying straight away. Then catering and classes. */
+import test, { after, before, beforeEach } from 'node:test'; import assert from 'node:assert/strict';
+import { sql, person, kitchen, ask, ok, row, inDays, totals, uid, quoted } from './lib.mjs';
+let b, ann, bob, cake, cookies, recipe; after(() => sql.end());
+const SHOP = { trade: 'baker', services: ['order'], depositPct: 100, cancelDays: 3, rushFee: 0, orderMin: 20, delivery: 12, pickup: true, delivers: true, leadDays: 2, ordersADay: 2, openDays: [0, 1, 2, 3, 4, 5, 6], openFrom: '09:00', openTo: '17:00', instant: true, area: 'atlF', kitchen: 'home', homeId: 'ID 1', homePhone: '404-555-0111', pickupAt: '9 Hidden Lane' };
+const profile = async o => { const [c] = await sql`select name from chefs where id = ${b.chef}`; return b.act('chef', { name: c.name, tag: 'Cakes', areas: 'Kirkwood', bio: '', cuisines: ['Cakes'], color: 'leaf', depositPct: 100, balanceDays: 1, cancelDays: 3, mileCost: .7, pay: 'Zelle me', blocked: [], mins: {}, ...SHOP, ...o }); };
+const item = (id, o = {}) => ({ id, s: '', f: '', t: '', q: 1, ...o });
+const order = (o = {}) => ({ id: uid(), chefId: b.chef, service: 'order', date: inDays(20), time: '10:00', how: 'pickup', items: [item(cookies, { q: 2 })], name: 'Test Client', phone: '', address: '', area: 'atlF', allergies: [], other: '', diet: '', notes: '', ...o });
+const sign = async (who, id) => { const t = await totals(who, id); return { t, r: await who.act('approve', { id, name: 'Test Client', allergies: true, total: t.total }) }; };
+const pay = async (who, id) => { const { t, r } = await sign(who, id); ok(r); ok(await who.act('sent', { id, kind: 'deposit', amount: t.dep, method: 'Zelle' })); const [p] = await sql`select id from payments where booking_id = ${id}`; ok(await b.act('conf', { id, pay: p.id })); return t; };
+let k = 0; beforeEach(async () => { [ann, bob] = await Promise.all([person('ora' + ++k), person('obe' + k)]); });
+before(async () => {
+  b = await kitchen('ruth'); ok(await profile());
+  ok(await b.act('recipe', { id: 'new', name: 'Cookie dough', course: 'Baked goods', serves: 2, allergens: [], steps: '', ing: [{ q: 4, u: 'cup', n: 'flour', a: 'Pantry', c: 2 }, { q: 1, u: 'lb', n: 'butter', a: 'Dairy', c: 6 }] })); [{ id: recipe }] = await sql`select id from recipes where chef_id = ${b.chef} and name = 'Cookie dough'`;
+  const base = { id: 'new', service: 'order', desc: '', hidden: false, img: '', photo: '' };
+  ok(await b.act('menu', { ...base, name: 'Cookies', unit: 'dozen', price: 24, recipeIds: [recipe] })); ok(await b.act('menu', { ...base, name: 'Cake', unit: 'each', price: 0, sizes: [{ n: '6 inch', p: 60, x: .5 }, { n: '8 inch', p: 90, x: 1 }], flavors: ['Vanilla', 'Peanut butter'], recipeIds: [] }));
+  const ms = await sql`select id, name, price_cents from menus where chef_id = ${b.chef} and service = 'order'`; cake = ms.find(x => x.name === 'Cake'); assert.equal(cake.price_cents, 6000); cake = cake.id; cookies = ms.find(x => x.name === 'Cookies').id;
+});
+
+test('a plain order gets its total at once, at the shop’s own prices', async () => {
+  const o = order({ items: [item(cookies, { q: 2, p: 1, x: 0 }), item(cake, { s: '8 inch', f: 'Vanilla', p: 1 })] }); ok(await ann.act('book', o)); const r = await row(o.id), t = await totals(ann, o.id);
+  assert.equal(r.status, 'quoted'); assert.equal(t.sub, 138); assert.equal(t.total, 150.28); assert.equal(t.dep, t.total); assert.equal(r.address, ''); assert.equal(r.quote.items[0].p, 2400);
+  assert.equal((await ann.act('approve', { id: o.id, name: 'Test Client', allergies: true, total: 1 })).status, 409);
+});
+test('delivery adds the fee and needs an address; the smallest order holds', async () => {
+  assert.match((await ann.act('book', order({ how: 'delivery' }))).error, /address/); const o = order({ how: 'delivery', address: '5 Oak St', items: [item(cookies)] }); ok(await ann.act('book', o)); assert.equal((await totals(ann, o.id)).sub, 36); assert.equal((await row(o.id)).address, '5 Oak St');
+  ok(await profile({ orderMin: 50 })); const p = order({ items: [item(cookies)] }); ok(await ann.act('book', p)); assert.equal((await totals(ann, p.id)).sub, 50); ok(await profile());
+});
+test('anything special waits for the baker', async () => {
+  for (const x of [{ items: [item(cookies, { t: 'Write Maya' })] }, { notes: 'Call me' }, { allergies: ['fish'] }, { other: 'kiwi' }, { items: [item('', { t: 'A tall lemon cake' })] }]) { const o = order({ date: inDays(21), ...x }); ok(await ann.act('book', o)); assert.equal((await row(o.id)).status, 'new', JSON.stringify(x)); }
+  ok(await profile({ instant: false })); const o = order({ date: inDays(21) }); ok(await ann.act('book', o)); assert.equal((await row(o.id)).status, 'new'); ok(await profile());
+});
+test('a custom item needs a price before the total can go', async () => {
+  const o = order({ date: inDays(22), items: [item('', { t: 'Tall lemon cake' }), item(cookies)] }); ok(await ann.act('book', o)); assert.match((await b.act('sendq', { id: o.id, q: {} })).error, /price/);
+  const its = (await b.page('/kitchen/jobs/' + o.id)).state.d.jobs[o.id].items; its[0].p = 110.5; its[1].q = 3; ok(await b.act('sendq', { id: o.id, q: { items: its } })); assert.equal((await totals(ann, o.id)).sub, 182.5);
+  assert.ok((await b.act('sendq', { id: o.id, q: { items: [] } })).error);
+});
+test('allergies are checked against the recipe, the flavor and what the client wrote', async () => {
+  const a = order({ date: inDays(23), allergies: ['milk'] }); ok(await ann.act('book', a)); assert.match((await b.act('sendq', { id: a.id, q: {} })).error, /milk|allerg/i);
+  const c = order({ date: inDays(23), allergies: ['peanuts'], items: [item(cake, { s: '6 inch', f: 'Peanut butter' })] }); ok(await ann.act('book', c)); assert.ok((await b.act('sendq', { id: c.id, q: {} })).error); ok(await b.act('sendq', { id: c.id, q: {}, alOk: 'Sunflower butter instead' }));
+  const d = order({ date: inDays(23), allergies: ['fish'], items: [item(cake, { s: '6 inch', f: 'Vanilla' })] }); ok(await ann.act('book', d)); assert.ok((await b.act('sendq', { id: d.id, q: {} })).error, 'an item with no recipe needs a check'); ok(await b.act('sendq', { id: d.id, q: {}, blindOk: true }));
+});
+test('bad dates, times and items are refused', async () => {
+  for (const [x, m] of [[{ date: inDays(1) }, /notice/], [{ time: '07:00' }, /opening hours/], [{ time: '20:00' }, /opening hours/], [{ items: [] }, /Add something/], [{ items: [item(uid())] }, /no longer offered/], [{ items: [item(cake, { s: '99 inch' })] }, /size/], [{ items: [item(cookies, { q: -4 })] }, /How many|smallest/i], [{ items: [item(b.dinner)] }, /no longer offered/]]) assert.match((await ann.act('book', order(x))).error || '', m, JSON.stringify(x));
+  const wd = new Date(inDays(24) + 'T12:00').getDay(); ok(await profile({ openDays: [0, 1, 2, 3, 4, 5, 6].filter(x => x !== wd) })); assert.match((await ann.act('book', order({ date: inDays(24) }))).error, /weekday/); ok(await profile({ blocked: [inDays(24)] })); assert.ok((await ann.act('book', order({ date: inDays(24) }))).error); ok(await profile());
+});
+test('a day fills up to its limit and never past it, even at the same moment', async () => {
+  const date = inDays(25), os = await Promise.all([0, 1, 2, 3].map(async i => { const o = order({ date }), w = i % 2 ? ann : bob; ok(await w.act('book', o)); return [w, o.id]; })), rs = await Promise.all(os.map(([w, id]) => sign(w, id)));
+  assert.deepEqual(rs.map(x => x.r.status).sort(), [200, 200, 409, 409]); assert.match(rs.find(x => x.r.status === 409).r.error, /full/); assert.match((await ann.act('book', order({ date }))).error, /full/); assert.equal((await sql`select * from order_days where chef_id = ${b.chef} and date = ${date}`).length, 2);
+  const i = rs.findIndex(x => x.r.status === 200), [w, id] = os[i]; ok(await w.act('cancel', { id, back: 0 })); ok(await ann.act('book', order({ date })));
+});
+test('the pickup address stays private until the order is paid', async () => {
+  const o = order({ date: inDays(26) }); ok(await ann.act('book', o)); const seen = async () => JSON.stringify([await ann.page('/bookings/' + o.id), await ann.page('/chefs/' + b.slug), (await ann.rest('bookings?select=*')).body, (await ann.rest('chefs?select=*')).body, (await ann.rest('chef_private?select=*')).body]); assert.ok(!(await seen()).includes('Hidden Lane'));
+  await pay(ann, o.id); assert.ok((await seen()).includes('9 Hidden Lane')); assert.equal((await row(o.id)).status, 'booked'); assert.ok((await sql`select body from outbox where dedupe like 'booked:%' and body like '%Hidden Lane%'`).length);
+  ok(await profile({ pickupAt: '10 New Road' })); assert.equal((await row(o.id)).address, '10 New Road'); assert.ok(!JSON.stringify(await bob.page('/chefs/' + b.slug)).includes('New Road')); ok(await profile());
+  assert.equal((await ann.rest('order_days?select=booking_id')).status >= 400, true, 'nobody can link a day to a booking');
+});
+test('groceries scale by count and size, and profit uses the order', async () => {
+  const o = order({ date: inDays(27), items: [item(cookies, { q: 5 })] }); ok(await ann.act('book', o)); const p = await b.page('/kitchen/jobs/' + o.id), { withState, job } = await import('../../src/core/state.js'), { groceries } = await import('../../src/core/safety.js'), { profit } = await import('../../src/core/maths.js');
+  const x = withState(p.state, () => ({ g: groceries(job(o.id)), p: profit(job(o.id)) })); assert.equal(x.g.find(y => y.n === 'flour').q, 10); assert.equal(x.p.food, 20); assert.equal(x.p.meals, 5);
+});
+test('a later price change leaves a sent total alone, and a deleted item still shows', async () => {
+  const o = order({ date: inDays(28) }); ok(await ann.act('book', o)); const t = await totals(ann, o.id), m = { id: cookies, name: 'Cookies', service: 'order', unit: 'dozen', desc: '', hidden: false, img: '', photo: '', recipeIds: [recipe] }; ok(await b.act('menu', { ...m, price: 99 })); assert.deepEqual(await totals(ann, o.id), t); ok(await b.act('menu', { ...m, price: 24 }));
+  assert.match((await b.act('bin', { what: 'recipes', id: recipe })).error || '', /need/);
+});
+test('moving, repeating and finishing an order', async () => {
+  const o = order({ date: inDays(29) }); ok(await ann.act('book', o)); const t = await pay(ann, o.id); assert.ok(t.total > 0);
+  ok(await b.act('editjob', { id: o.id, how: 'delivery', date: inDays(30), time: '11:00', area: 'atlF', address: '7 Elm St', miles: '', allergies: [], other: '', severe: false })); const r = await row(o.id); assert.equal(r.how, 'delivery'); assert.equal(r.address, '7 Elm St'); assert.notEqual(r.status, 'booked', 'a new total needs a new yes');
+  const n = ok(await b.act('repeat', { id: o.id })); assert.ok(n.go);
+});
+test('a chef’s dinner and orders can share one kitchen', async () => {
+  ok(await profile({ services: ['order', 'dinner'], from: 100, min: 500 })); const date = inDays(32), id = await quoted(ann, b, { date }); const s = await sign(ann, id); ok(s.r); const o = order({ date }); ok(await bob.act('book', o)); assert.equal((await row(o.id)).status, 'new', 'the baker decides on a day with a dinner'); ok(await profile());
+});
+test('catering and classes use their own prices and take the whole day', async () => {
+  const c = await kitchen('cole', { trade: 'caterer', services: ['event', 'class'], eventFrom: 30, eventMin: 600, classFrom: 80, classMin: 400 }); const mk = async service => { ok(await c.act('menu', { id: 'new', name: service, service, price: service === 'event' ? 30 : 80, desc: '', hidden: false, recipeIds: [c.recipe], img: '', photo: '' })); return (await sql`select id from menus where chef_id = ${c.chef} and service = ${service}`)[0].id; }, em = await mk('event'), km = await mk('class');
+  const e = ask(c, { service: 'event', menuId: em, guests: 10, date: inDays(40) }), k = ask(c, { service: 'class', menuId: km, guests: 6, date: inDays(41) });
+  for (const [x, sub] of [[e, 630], [k, 510]]) { ok(await ann.act('book', x)); ok(await c.act('sendq', { id: x.id, q: {} })); assert.equal((await totals(ann, x.id)).sub, sub); }
+  ok((await sign(ann, e.id)).r); assert.match((await bob.act('book', ask(c, { service: 'class', menuId: km, date: inDays(40) }))).error, /taken/);
+});

@@ -3,7 +3,7 @@ import { sql, person, kitchen, quoted, booked, ask, ok, BASE, tag, row, uid, tod
 let a, b, ann, bob, job; after(() => sql.end());
 before(async () => { [a, b, ann, bob] = await Promise.all([kitchen('ada'), kitchen('ben'), person('ann'), person('bob')]); job = (await booked(ann, a, { notes: 'Ring the side bell' })).id; });
 const anon = async q => (await fetch(process.env.SUPABASE_URL + '/rest/v1/' + q, { headers: { apikey: process.env.SUPABASE_PUBLISHABLE_KEY } }));
-const TABLES = ['bookings', 'booking_private', 'chef_private', 'chef_pay', 'recipes', 'receipts', 'messages', 'payments', 'agreements', 'profiles', 'outbox', 'stripe_events', 'usage', 'chef_dates', 'tries', 'phones', 'sms_stop'];
+const TABLES = ['bookings', 'booking_private', 'chef_private', 'chef_pay', 'recipes', 'receipts', 'messages', 'payments', 'agreements', 'profiles', 'outbox', 'stripe_events', 'usage', 'chef_dates', 'order_days', 'tries', 'phones', 'sms_stop'];
 
 test('a stranger with the public key sees no private table', async () => { for (const t of TABLES) { const r = await anon(t + '?select=*'), x = await r.json(); assert.ok(!Array.isArray(x) || !x.length, `${t} leaks to strangers: ${JSON.stringify(x).slice(0, 200)}`); } });
 test('another client sees nothing of this booking', async () => { for (const [t, k] of [['bookings', 'id'], ['messages', 'booking_id'], ['payments', 'booking_id'], ['agreements', 'booking_id'], ['booking_private', 'booking_id']]) { const r = await bob.rest(`${t}?${k}=eq.${job}`); assert.ok(!r.body?.length, t + ' leaks'); } });

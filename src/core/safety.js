@@ -1,8 +1,8 @@
 /* Allergy checks, the permit guide, the day plan and the grocery list. */
-import { n, tm, addD, slug, list } from './util.js';
+import { n, tm, addD, slug, list, gap, pd } from './util.js';
 import { scan, AISLES } from './facts.js';
 import { S, all, chef } from './state.js';
-import { isPrep, dates, minsOf, menuOf, recsOf, factor, pay } from './maths.js';
+import { isPrep, isOrder, lines, dates, minsOf, menuOf, recsOf, factor, pay } from './maths.js';
 export const detect = r => { const s = new Set(r.allergens || []); for (const i of r.ing || []) for (const a of scan(i).has) s.add(a); return [...s]; };
 export const allergyText = j => [...(j.allergies || []), ...String(j.other || '').split(/[,;]+/)].map(x => x.trim()).filter(Boolean);
 export const otherAl = j => String(j.other || '').toLowerCase().split(/[,;]+|\band\b/).map(s => s.trim()).filter(s => s.length > 2);
@@ -11,6 +11,13 @@ export const lab = (j, k) => (j.labels || {})[k];
 export function risks(j, mn = menuOf(j)) {
   const o = { clash: [], may: [], blind: [] }, al = j.allergies || [], oth = otherAl(j); if (!mn || !(al.length + oth.length)) return o; const rs = recsOf(mn), seen = {};
   const free = (txt, nm) => oth.filter(x => txt.toLowerCase().includes(x.replace(/s$/, ''))).map(a => ({ dish: nm, a }));
+  // What the client chose or typed can name an allergen no recipe knows about. A flavor, or an item with no recipe, needs the maker's own check.
+  if (mn.cart) for (const l of mn.lines) {
+    const bare = mn.bare.some(b => b.l === l), txt = [bare ? l.n : '', l.s, l.f, l.t].filter(Boolean).join(', '), has = scan({ n: txt }).has, c = [...al.filter(a => has.includes(a)).map(a => ({ dish: l.n, a, ing: [l.f, l.t].filter(Boolean).join(', ') || l.n })), ...free(txt, l.n).map(x => ({ ...x, ing: txt }))];
+    const own = bare ? al.filter(a => (S.d.menus[l.id]?.dishes || []).some(d => (d.allergens || []).includes(a)) && !has.includes(a)).map(a => ({ dish: l.n, a })) : [];
+    o.clash.push(...c, ...own); if (!c.length && !own.length && (bare || l.f)) o.blind.push(l.f ? `${l.n} in ${l.f}` : l.n);
+  }
+  if (mn.cart && !rs.length) return o;
   if (!rs.length) { for (const d of mn.dishes || []) { const c = [...al.filter(a => (d.allergens || []).includes(a)).map(a => ({ dish: d.name, a })), ...free(d.name, d.name)]; o.clash.push(...c); if (!c.length) o.blind.push(d.name); } return o; }
   for (const r of rs) {
     if (!(r.ing || []).length) { o.blind.push(r.name); continue; } const tag = al.filter(a => (r.allergens || []).includes(a));
@@ -27,7 +34,17 @@ export const clashTxt = c => {
   const o = new Map(); for (const x of c) { const k = x.label ? `${x.ing} in ${x.dish} failed your label check` : `${x.dish} has ${x.a}`, s = o.get(k) || new Set(); if (!x.label && x.ing && !x.ing.toLowerCase().includes(x.a.replace(/s$/, ''))) s.add(x.ing); o.set(k, s); }
   return list([...o].map(([k, s]) => k + (s.size ? ` (${[...s].join(', ')})` : '')));
 };
+/* Foods the Georgia home kitchen law (HB 398, in force since July 1, 2025) leaves out because they have to stay cold or hot. */
+export const COLD = /cream cheese|cheesecake|custard|cr[eè]me|pastry cream|whipped cream|mousse|tres leches|tiramisu|pudding|quiche|\b(chicken|beef|pork|turkey|lamb|bacon|ham|sausage|fish|salmon|shrimp|crab|rice|beans|soup|stew|salsa|curry)\b/i;
 export function permit(j) {
+  if (isOrder(j)) {
+    const k = chef(j.chefId)?.kitchen, cold = lines(j).filter(l => COLD.test([l.n, l.s, l.f, l.t, ...recsOf(S.d.menus[l.id]).flatMap(r => [r.name, ...(r.ing || []).filter(i => /cream cheese|whipped cream|pastry cream/i.test(i.n)).map(i => i.n)])].join(' ')));
+    if (k === 'licensed') return ['ok', 'Licensed kitchen', 'You said you cook in a licensed kitchen. Keep the permit where you can show it.'];
+    if (k !== 'home') return ['', 'Say where you cook', 'Open your profile, then Orders, and say if you cook at home or in a licensed kitchen. The rules are different.'];
+    if (cold.length) return ['no', 'May need a licensed kitchen', `The home kitchen law covers only food that is safe without a fridge. Check ${list([...new Set(cold.map(l => l.n))])} before you sell it from home.`];
+    return ['ok', 'Home kitchen', 'Georgia lets you sell food that is safe without a fridge from home, with no state license. Put the home kitchen notice on each package.'];
+  }
+  if (j.service === 'event' && j.food === 'chef') return ['no', 'Counts as catering', 'You bring food to an event. That is a food service business, so ask your county health department for the permit it needs.'];
   if (j.cook === 'away') return ['no', 'Permitted kitchen needed', 'You are cooking somewhere else and bringing the food. The kitchen you cook in needs a food service permit.'];
   if (j.food === 'chef' && j.gear === 'chef') return ['no', 'Counts as catering', 'You supply the food and the cooking equipment. State guidance treats that as catering, which needs a permit with a base of operation.'];
   if (j.food === 'host' && j.gear === 'host') return ['ok', 'Likely no food permit', 'The host supplies food and equipment for a private event. State guidance treats this as a personal chef.'];
@@ -35,11 +52,19 @@ export function permit(j) {
 }
 export function blocks(j, date) {
   const k = minsOf(j), t = tm(j.time), o = [], add = (w, d, s, len) => len > 0 && o.push({ w, d, s, e: s + len, j });
+  if (isOrder(j)) {
+    const go = t - k.drive, pack = go - k.serve, make = pack - k.cook, early = make < 420; add('shop', addD(date, -1), 600, k.shop);
+    early ? add('cook', addD(date, -1), Math.min(780, 1380 - k.cook), k.cook) : add('cook', date, make, k.cook); add('serve', date, Math.max(0, pack), k.serve); add('drive', date, Math.max(0, go), k.drive); add('clean', early ? addD(date, -1) : date, early ? Math.min(780, 1380 - k.cook) + k.cook : t + k.drive, k.clean); return o;
+  }
   const arrive = isPrep(j) ? t : t - k.cook, dep = arrive - k.drive, end = arrive + k.cook + k.serve;
   add('shop', addD(date, -1), 600, k.shop); add('prep', date, Math.max(0, dep - k.prep), k.prep); add('drive', date, dep, k.drive); add('cook', date, arrive, k.cook); add('serve', date, arrive + k.cook, k.serve); add('clean', date, end, k.clean); return o;
 }
 /* A date is taken once a client has approved it. The dates table holds one row per chef per day, so two clients can never share one. */
-export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };
+export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && !isOrder(j) && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };
+/** Why a day cannot take another order: 'soon', 'closed', 'full', or '' when it can. */
+export const shut = (c, date) => !c || gap(date) < n(c.leadDays) ? 'soon' : c.blocked?.includes(date) || (c.openDays && !c.openDays.includes(pd(date).getDay())) ? 'closed' : n(S.d.orders[c.id]?.[date]) >= n(c.ordersADay ?? 5) ? 'full' : '';
+/** Everything to make for one day, the same items added together. */
+export const toMake = js => { const o = new Map(); for (const j of js) for (const l of lines(j)) { const k = [l.n, l.u, l.s, l.f].join('|'), x = o.get(k) || { ...l, t: '', q: 0, notes: [] }; x.q += n(l.q); if (l.t) x.notes.push(l.t); o.set(k, x); } return [...o.values()].sort((a, b) => a.n.localeCompare(b.n)); };
 export function groceries(j) {
   const rs = recsOf(menuOf(j)), o = {};
   for (const r of rs) for (const i of r.ing) { const f = factor(j, r, rs.length), k = slug(i.n + '_' + i.u); o[k] ||= { k, n: i.n, u: i.u, a: AISLES.includes(i.a) ? i.a : 'Other', q: 0, c: 0, sc: scan(i) }; o[k].q += n(i.q) * f; o[k].c += n(i.c) * f; }

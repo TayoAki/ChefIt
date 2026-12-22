@@ -11,9 +11,11 @@ import { withState } from '../core/state.js';
 import { clashes } from '../core/safety.js';
 import { cover } from '../ui/draw.js';
 import { list, fd } from '../core/util.js';
+import { TRADE } from '../core/facts.js';
+import { title } from '../core/words.js';
 
 export type Page = { view: string; id: string; state: any; title: string; desc: string; image: string; status?: number; go?: string; index?: boolean };
-const MARKET = 'Private chefs for your table in Atlanta. Browse menus, book a dinner party or weekly meal prep, approve a quote and pay online.';
+const MARKET = 'Private chefs, bakers, caterers and home cooks in Atlanta. Browse menus, book a date or order ahead, approve the price and pay online.';
 
 export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Promise<Page> {
   const hit = match(path, ctx.site?.id), [view, arg] = hit || ['gone', ''], side = SIDE(view), user = ctx.user;
@@ -33,13 +35,14 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
   }
   if (side !== 'client' && !ctx.main) return page({ go: home + path + (q.size ? '?' + q : '') });
   if (['terms', 'privacy'].includes(view)) return page({ title: view === 'terms' ? 'Terms' : 'Privacy' });
+  if (view === 'start') return page({ title: 'Start a food business in Atlanta', desc: 'What bakers, caterers, meal prep cooks and private chefs need to start selling in Georgia, and how to take orders on Ladle.', index: true });
   if (view === 'signin') return user ? page({ go: safeNext(q.get('next')) }) : page({ id: safeNext(q.get('next')), title: 'Sign in' });
 
   if (['explore', 'chef', 'book'].includes(view)) return asUser(user, async tx => {
     let id = arg;
     if (view !== 'explore' && arg !== ctx.site?.id) { const [r] = await tx`select id from chefs where slug = ${arg}`; if (!r) return gone(); id = r.id; }
     const d: any = await D.shop(tx, view === 'explore' ? undefined : id), tax = await D.tax(tx);
-    if (view === 'explore') return page({ d, more: { tax }, title: 'Private chefs in Atlanta', index: true });
+    if (view === 'explore') return page({ d, more: { tax }, title: 'Chefs, bakers and caterers in Atlanta', index: true });
     const c = d.chefs[id]; if (!c) return gone();
     const pic = withState({ d }, () => c.photo || cover(Object.values(d.menus)[0]));
     const image = /\//.test(pic) ? base.cfg.photos + pic : `/img/${pic}.webp`;
@@ -50,8 +53,8 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
       if (isId(again)) { const [r] = await tx`select * from bookings where id = ${again} and client_id = ${user.id}`; if (r) extra.again = M.bookingOut(r); }
     }
     const names = Object.values(d.menus).map((x: any) => x.name);
-    return page({ id, d, more: { tax, ...extra }, image, index: view === 'chef' && c.approved && !c.hidden, title: view === 'chef' ? `${c.name}, private chef in Atlanta` : `Book ${c.name}`,
-      desc: `${c.tag || 'Private chef'}. ${names.length ? `Menus include ${list(names.slice(0, 3))}. ` : ''}Cooks in your kitchen in ${c.areas || 'Atlanta'}.` });
+    return page({ id, d, more: { tax, ...extra }, image, index: view === 'chef' && c.approved && !c.hidden, title: view === 'chef' ? `${c.name}, ${TRADE[c.trade][0].toLowerCase()} in Atlanta` : `Book ${c.name}`,
+      desc: `${c.tag || TRADE[c.trade][0]}. ${names.length ? `Choose from ${list(names.slice(0, 3))}. ` : ''}${c.services.includes('dinner') || c.services.includes('prep') ? 'Cooks in your kitchen in' : 'Serves'} ${c.areas || 'Atlanta'}.` });
   });
 
   if (!user) return signin();
@@ -67,7 +70,7 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
     const p = await asUser(user, async tx => {
     const d: any = await D.clientSide(tx, user.id), tax = await D.tax(tx), j = one && d.jobs[one];
     if (one && !j) return gone();
-    return page({ d, more: { tax }, title: j ? `${j.occasion || 'Your booking'}, ${fd(j.date)}` : view === 'messages' ? 'Messages' : 'Bookings' });
+    return page({ d, more: { tax }, title: j ? `${withState({ d }, () => title(j))}, ${fd(j.date)}` : view === 'messages' ? 'Messages' : 'Bookings' });
     });
     // After the read above has let go of its connection: holding one while asking for another can freeze the site.
     const j = one && p.state.d.jobs?.[one]; if (j && !['new', 'declined', 'cancelled'].includes(j.status)) j.clash = await clashFor(one!, j);
@@ -81,10 +84,10 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
     if (['job', 'reply'].includes(view) && !d.jobs[arg]) return gone();
     if (view === 'draft' && arg !== 'new' && !d.jobs[arg]) return gone();
     if (['menu', 'recipe'].includes(view) && arg !== 'new' && !d[view + 's'][arg]) return gone();
-    if (view === 'job') { const s: any = await D.shop(tx); d.chefs = { ...s.chefs, ...d.chefs }; d.dates = s.dates; delete d.dates[ctx.chefId!]; }
+    if (view === 'job') { const s: any = await D.shop(tx); d.chefs = { ...s.chefs, ...d.chefs }; d.dates = s.dates; d.orders = s.orders; delete d.dates[ctx.chefId!]; }
     if (view === 'receipt') return page({ id: q.get('job') && d.jobs[q.get('job')!] ? q.get('job')! : '', d, more: { tax }, title: 'Add a receipt' });
     const j = d.jobs[arg];
-    return page({ d, more: { tax }, title: j ? j.client.name : ({ today: 'Today', jobs: 'Jobs', menus: 'Menus', money: 'Money', inbox: 'Inbox', profile: 'Profile' } as any)[view] || 'Kitchen' });
+    return page({ d, more: { tax }, title: j ? j.client.name : ({ today: 'Today', jobs: 'Jobs', menus: 'Menus and items', money: 'Money', inbox: 'Inbox', profile: 'Profile' } as any)[view] || 'Kitchen' });
   });
 }
 

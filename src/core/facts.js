@@ -12,11 +12,26 @@ export const TAX = { atlF: ['Atlanta, Fulton side', 8.9, 8.9], atlD: ['Atlanta, 
 export const PERIODS = [['2026-10-01', '2026-12-31', 1], ['2027-01-01', '2027-03-31', 2]], CHART = 'https://dor.georgia.gov/documents/sales-tax-rate-chart';
 export const STAT = { new: ['New request', 0], quoted: ['Quote sent', 1], changes: ['Change asked for', 1], approved: ['Approved, deposit due', 2], booked: ['Booked', 3], done: ['Served', 4], cancelled: ['Cancelled', 0], declined: ['Declined', 0] };
 export const LIVE = ['new', 'quoted', 'changes', 'approved', 'booked'];
-export const CUIS = ['Southern', 'Seafood', 'Comfort', 'West African', 'Caribbean', 'Korean', 'Asian', 'Italian', 'Mexican', 'Mediterranean', 'Vegan', 'Meal prep'];
+/* Everything a kitchen can sell. "guests" and "prep" kinds are visits that take the day. An order is made ahead and picked up or delivered. */
+export const KIND = {
+  dinner: { t: 'Dinner party', many: 'Dinner parties', shelf: 'Dinner menus', unit: 'guest', who: 'Guests', at: 'Dinner is served', by: 'Serve at', day: 'Dinner', pic: 'table' },
+  prep: { t: 'Weekly meal prep', many: 'Weekly meal prep', shelf: 'Meal prep for the week', unit: 'meal', who: 'People', at: 'Cook arrives', by: 'Arrive', day: 'First visit', pic: 'prep' },
+  event: { t: 'Catering', many: 'Catering', shelf: 'Catering for events', unit: 'guest', who: 'Guests', at: 'Food is served', by: 'Serve at', day: 'Your event', pic: 'trays' },
+  class: { t: 'Cooking class', many: 'Cooking classes', shelf: 'Cooking classes', unit: 'person', who: 'People', at: 'Class starts', by: 'Class starts', day: 'Your class', pic: 'board' },
+  order: { t: 'Order', many: 'Food to order', shelf: 'Order ahead', unit: 'item', who: 'Items', at: 'Ready at', by: 'Ready at', day: 'Your order is ready', pic: 'cake' },
+};
+export const KINDS = Object.keys(KIND);
+/* What someone does: the name on their page, the word used for them in a sentence, and what they most likely offer. */
+export const TRADE = { chef: ['Private chef', 'chef', ['dinner']], baker: ['Baker', 'baker', ['order']], caterer: ['Caterer', 'caterer', ['event']], prep: ['Meal prep cook', 'cook', ['prep']], maker: ['Food maker', 'cook', ['order']], teacher: ['Cooking teacher', 'teacher', ['class']] };
+export const UNITS = ['each', 'dozen', 'half dozen', 'box', 'loaf', 'tray', 'jar', 'pack', 'pound'];
+export const WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+export const CUIS = ['Southern', 'Seafood', 'Comfort', 'West African', 'Caribbean', 'Korean', 'Asian', 'Italian', 'Mexican', 'Mediterranean', 'Vegan', 'Meal prep', 'Cakes', 'Cookies and pastry', 'Bread', 'Barbecue', 'Desserts'];
 export const EQUIP = ['Oven', 'Stovetop', 'Grill', 'Fridge space', 'Freezer space', 'Dishwasher', 'Serving dishes'];
 export const CATS = ['Groceries', 'Supplies', 'Helper pay', 'Parking and gas', 'Other'];
 export const AISLES = ['Produce', 'Meat and fish', 'Dairy', 'Pantry', 'Other'];
-export const COURSES = ['Starter', 'Main', 'Side', 'Dessert', 'Meal prep'];
+export const COURSES = ['Starter', 'Main', 'Side', 'Dessert', 'Meal prep', 'Baked goods'];
 export const METHODS = ['Apple Pay, Google Pay or card', 'Bank transfer (ACH)', 'Zelle', 'Cash App', 'Venmo', 'Cash', 'Check'];
 export const RUN = { shop: ['Shop from the grocery list', 'Check labels against the allergy list', 'Photograph the receipt'], prep: ['Wash, cut and portion', 'Pack cold items on ice', 'Pack knives, thermometer, towels, gloves'], drive: ['Load the car', 'Message the client that you are on the way'], cook: ['Walk the kitchen and test the range', 'Confirm allergies with the host again', 'Keep allergen-free dishes on separate boards', 'Check cooking temperatures'], serve: ['Final guest count', 'Plate and serve'], clean: ['Label and chill leftovers with the date', 'Wipe down, run the dishwasher, take out rubbish', 'Thank the host and mention rebooking'] };
+export const RUN_O = { shop: ['Shop from the grocery list', 'Check labels against the allergy list', 'Photograph the receipt'], cook: ['Clean the counter, bowls and pans', 'Keep allergen-free items on separate boards and trays', 'Check sizes, flavors and notes against the order'], serve: ['Let everything cool before you box it', 'Check the name, message and count', 'Put the ingredient and allergen label on each package'], drive: ['Load the car and keep boxes flat', 'Message the client that you are on the way'], clean: ['Wipe down and wash up', 'Note what is running low'] };
+export const RUNN_O = { shop: 'Shop', cook: 'Make', serve: 'Pack and label', drive: 'Deliver', clean: 'Clean up' };
 export const RUNN = { shop: 'Shop', prep: 'Prep', drive: 'Drive', cook: 'Set up and cook', serve: 'Serve', clean: 'Clean up' };

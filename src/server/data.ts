@@ -13,11 +13,13 @@ export async function shop(tx: Tx, one?: string) {
   const pick = one ? tx`id = ${one}` : tx`approved and not hidden`;
   const chefs = await tx`select ${tx(M.CHEF_COLS)} from chefs where ${pick} order by created_at`;
   const ids = chefs.map(c => c.id);
-  if (!ids.length) return { chefs: {}, menus: {}, reviews: {}, dates: {} };
+  if (!ids.length) return { chefs: {}, menus: {}, reviews: {}, dates: {}, orders: {} };
   const menus = await tx`select * from menus where chef_id in ${tx(ids)} and deleted_at is null and not hidden order by created_at`;
   const reviews = await tx`select * from reviews where chef_id in ${tx(ids)} order by created_at desc`;
   const dates = await tx`select chef_id, date from chef_dates where chef_id in ${tx(ids)} and date >= ${today()}`;
+  const orders = await tx`select chef_id, date, count(*)::int as n from order_days where chef_id in ${tx(ids)} and date >= ${today()} group by chef_id, date`;
   return {
+    orders: orders.reduce((o: any, r) => { (o[r.chef_id] ||= {})[r.date] = r.n; return o; }, {}),
     chefs: by(chefs, 'id', r => M.chefOut(r)), menus: by(menus, 'id', M.menuOut), reviews: by(reviews, 'booking_id', M.reviewOut),
     dates: dates.reduce((o: any, r) => { (o[r.chef_id] ||= {})[r.date] = 1; return o; }, {}),
   };
@@ -61,7 +63,7 @@ export async function kitchen(tx: Tx, chefId: string, one?: string) {
   const receipts = await tx`select * from receipts where chef_id = ${chefId} and deleted_at is null`;
   const reviews = await tx`select * from reviews where chef_id = ${chefId}`;
   const jobs = Object.fromEntries(js.filter(r => one || !priv[r.id]?.[0]?.archived).map(r => [r.id, M.bookingOut(r, { priv: priv[r.id]?.[0], pays: pays[r.id], signed: signed[r.id]?.[0] })]));
-  const used = new Set(Object.values(jobs).flatMap((j: any) => [j.menuId, j.draft?.menuId]));
+  const used = new Set(Object.values(jobs).flatMap((j: any) => [j.menuId, j.draft?.menuId, ...[j.items, j.quote?.items, j.draft?.quote?.items].flatMap(a => (a || []).map((l: any) => l.id))]));
   return {
     chefs: { [chefId]: M.chefOut(c, x, p) },
     // A deleted menu stays readable for the bookings that already use it.
