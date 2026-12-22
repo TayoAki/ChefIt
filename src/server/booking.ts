@@ -47,7 +47,7 @@ export async function settle(tx: Tx, chefId: string, id: string) {
   // The pickup address is somebody's home, so it goes out only now.
   const at = b.service === 'order' && b.how === 'pickup' ? c.pickup_at : ''; if (at) await tx`update bookings set address = ${at} where id = ${id}`;
   await tellClient(tx, b, { key: `booked:${a?.id || id}`, subject: b.service === 'order' ? 'Your order is confirmed' : 'You are booked', text: b.service === 'order' ? `${c.name} has your payment and will have your order ready on ${day}.${at ? ` Pick it up at ${at}.` : ''}` : `${c.name} has your deposit. ${day} is yours.`, path: '/bookings/' + id });
-  await tellChef(tx, chefId, { key: `booked:chef:${a?.id || id}`, subject: `${b.client_name} is booked`, text: `${b.client_name}'s deposit is in. ${day} is booked.`, path: '/kitchen/jobs/' + id });
+  await tellChef(tx, chefId, { key: `booked:chef:${a?.id || id}`, subject: `${b.client_name} is booked`, text: `${b.client_name}'s ${b.service === 'order' ? 'payment' : 'deposit'} is in. ${day} is booked.`, path: '/kitchen/jobs/' + id });
   return true;
 }
 

@@ -17,7 +17,7 @@ const PARENT = { chef: 'explore', start: 'explore', book: 'explore', booking: 'b
 const LABEL = { explore: 'Explore', bookings: 'Bookings', messages: 'Messages', today: 'Today', jobs: 'Jobs', menus: 'Menus', money: 'Money', inbox: 'Inbox' };
 
 /** An order travels in the address, so it survives a move between a cook's own site and this one. Anything no longer on offer drops out. */
-export const readCart = (t, chefId) => { try { return (JSON.parse(t || '[]') || []).slice(0, 30).map(l => ({ id: String(l.id || ''), s: String(l.s || ''), f: String(l.f || ''), t: String(l.t || '').slice(0, 300), q: Math.min(500, Math.max(1, Math.round(n(l.q)) || 1)) })).filter(l => l.id ? S.d.menus[l.id]?.chefId === chefId && S.d.menus[l.id].service === 'order' : l.t); } catch { return []; } };
+export const readCart = (t, chefId) => { const has = (xs, x) => !xs?.length || xs.includes(x); try { const was = Math.min(30, (JSON.parse(t || '[]') || []).length), all = (JSON.parse(t || '[]') || []).slice(0, 30).map(l => ({ id: String(l.id || ''), s: String(l.s || ''), f: String(l.f || ''), t: String(l.t || '').slice(0, 1000), q: Math.min(500, Math.max(1, Math.round(n(l.q)) || 1)) })).filter(l => l.id ? S.d.menus[l.id]?.chefId === chefId && S.d.menus[l.id].service === 'order' && has(S.d.menus[l.id].sizes?.map(z => z.n), l.s) && has(S.d.menus[l.id].flavors, l.f) : l.t); if (all.length < was) S.cartLost = true; return all; } catch { return []; } };
 /** Fill in the drafts an address asks for: ?tab=, ?menu=, ?again= and ?say= */
 export function prepare(view, id, q) {
   const tab = q.get('tab') || '';
@@ -25,7 +25,7 @@ export function prepare(view, id, q) {
   if (view === 'menus') S.f.m_t = tab === 'recipes' ? 'recipes' : 'menus';
   if (view === 'jobs' && (tab === 'clients' || tab)) S.f.j_t = tab;
   if (view === 'today') S.f.t_t = tab === 'week' ? 'week' : 'now';
-  if (view === 'book' || view === 'chef') S.f.b_cart = readCart(q.get('cart'), id);
+  S.cartLost = false; if (view === 'book' || view === 'chef') S.f.b_cart = readCart(q.get('cart'), id);
   if (view === 'book') {
     const p = S.profile || {}, j = S.again, mn = S.d.menus[q.get('menu') || ''];
     Object.assign(S.f, { b_for: '', b_name: p.name || '', b_phone: p.phone || '', b_sms: !!p.sms });

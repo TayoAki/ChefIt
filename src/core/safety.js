@@ -1,5 +1,5 @@
 /* Allergy checks, the permit guide, the day plan and the grocery list. */
-import { n, tm, addD, slug, list, gap, pd } from './util.js';
+import { n, tm, addD, slug, list, gap, pd, today, now } from './util.js';
 import { scan, AISLES } from './facts.js';
 import { S, all, chef } from './state.js';
 import { isPrep, isOrder, lines, dates, minsOf, menuOf, recsOf, factor, pay } from './maths.js';
@@ -15,7 +15,7 @@ export function risks(j, mn = menuOf(j)) {
   if (mn.cart) for (const l of mn.lines) {
     const bare = mn.bare.some(b => b.l === l), txt = [bare ? l.n : '', l.s, l.f, l.t].filter(Boolean).join(', '), has = scan({ n: txt }).has, c = [...al.filter(a => has.includes(a)).map(a => ({ dish: l.n, a, ing: [l.f, l.t].filter(Boolean).join(', ') || l.n })), ...free(txt, l.n).map(x => ({ ...x, ing: txt }))];
     const own = bare ? al.filter(a => (S.d.menus[l.id]?.dishes || []).some(d => (d.allergens || []).includes(a)) && !has.includes(a)).map(a => ({ dish: l.n, a })) : [];
-    o.clash.push(...c, ...own); if (!c.length && !own.length && (bare || l.f)) o.blind.push(l.f ? `${l.n} in ${l.f}` : l.n);
+    o.clash.push(...c, ...own); if (!c.length && !own.length && (bare || l.f || l.t)) o.blind.push(`${l.n}${l.f ? ` in ${l.f}` : ''}${l.t ? ` with “${l.t}”` : ''}`);
   }
   if (mn.cart && !rs.length) return o;
   if (!rs.length) { for (const d of mn.dishes || []) { const c = [...al.filter(a => (d.allergens || []).includes(a)).map(a => ({ dish: d.name, a })), ...free(d.name, d.name)]; o.clash.push(...c); if (!c.length) o.blind.push(d.name); } return o; }
@@ -29,6 +29,10 @@ export function risks(j, mn = menuOf(j)) {
   } return o;
 }
 export const clashes = (j, mn = menuOf(j)) => risks(j, mn).clash;
+/** What a check found, as plain keys, so a tick or a swap note can be tied to exactly that. */
+export const riskKeys = k => ({ blind: [...new Set(k.blind)], clash: [...new Set(k.clash.map(c => c.dish + '|' + c.a + (c.label ? '|' + c.ing : '')))] });
+/** What the maker has already dealt with: listed on the draft, or everything on the version that was sent. */
+export const passed = j => { const d = j.draft, k = riskKeys(risks(j)); return { blind: d?.blindFor ?? ((d?.blindOk ?? j.blindOk) ? k.blind : []), clash: d?.alFor ?? ((d?.alOk ?? j.alOk) ? k.clash : []) }; };
 /** One phrase per dish and allergen, naming the ingredients when they are not obvious. */
 export const clashTxt = c => {
   const o = new Map(); for (const x of c) { const k = x.label ? `${x.ing} in ${x.dish} failed your label check` : `${x.dish} has ${x.a}`, s = o.get(k) || new Set(); if (!x.label && x.ing && !x.ing.toLowerCase().includes(x.a.replace(/s$/, ''))) s.add(x.ing); o.set(k, s); }
@@ -38,7 +42,7 @@ export const clashTxt = c => {
 export const COLD = /cream cheese|cheesecake|custard|cr[eè]me|pastry cream|whipped cream|mousse|tres leches|tiramisu|pudding|quiche|\b(chicken|beef|pork|turkey|lamb|bacon|ham|sausage|fish|salmon|shrimp|crab|rice|beans|soup|stew|salsa|curry)\b/i;
 export function permit(j) {
   if (isOrder(j)) {
-    const k = chef(j.chefId)?.kitchen, cold = lines(j).filter(l => COLD.test([l.n, l.s, l.f, l.t, ...recsOf(S.d.menus[l.id]).flatMap(r => [r.name, ...(r.ing || []).filter(i => /cream cheese|whipped cream|pastry cream/i.test(i.n)).map(i => i.n)])].join(' ')));
+    const k = chef(j.chefId)?.kitchen, cold = lines(j).filter(l => COLD.test([l.n, l.s, l.f, l.t, ...recsOf(S.d.menus[l.id]).map(r => r.name)].join(' ')) || recsOf(S.d.menus[l.id]).some(r => (r.ing || []).some(i => i.a === 'Meat and fish' || COLD.test(i.n) || /ricotta|mascarpone|mozzarella/i.test(i.n))));
     if (k === 'licensed') return ['ok', 'Licensed kitchen', 'You said you cook in a licensed kitchen. Keep the permit where you can show it.'];
     if (k !== 'home') return ['', 'Say where you cook', 'Open your profile, then Orders, and say if you cook at home or in a licensed kitchen. The rules are different.'];
     if (cold.length) return ['no', 'May need a licensed kitchen', `The home kitchen law covers only food that is safe without a fridge. Check ${list([...new Set(cold.map(l => l.n))])} before you sell it from home.`];
@@ -62,7 +66,7 @@ export function blocks(j, date) {
 /* A date is taken once a client has approved it. The dates table holds one row per chef per day, so two clients can never share one. */
 export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && !isOrder(j) && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };
 /** Why a day cannot take another order: 'soon', 'closed', 'full', or '' when it can. */
-export const shut = (c, date) => !c || gap(date) < n(c.leadDays) ? 'soon' : c.blocked?.includes(date) || (c.openDays && !c.openDays.includes(pd(date).getDay())) ? 'closed' : n(S.d.orders[c.id]?.[date]) >= n(c.ordersADay ?? 5) ? 'full' : '';
+export const shut = (c, date) => !c || gap(date) < n(c.leadDays) || (date === today() && now().slice(11, 16) >= (c.openTo || '24')) ? 'soon' : c.blocked?.includes(date) || (c.openDays && !c.openDays.includes(pd(date).getDay())) ? 'closed' : n(S.d.orders[c.id]?.[date]) >= n(c.ordersADay ?? 5) ? 'full' : '';
 /** Everything to make for one day, the same items added together. */
 export const toMake = js => { const o = new Map(); for (const j of js) for (const l of lines(j)) { const k = [l.n, l.u, l.s, l.f].join('|'), x = o.get(k) || { ...l, t: '', q: 0, notes: [] }; x.q += n(l.q); if (l.t) x.notes.push(l.t); o.set(k, x); } return [...o.values()].sort((a, b) => a.n.localeCompare(b.n)); };
 export function groceries(j) {

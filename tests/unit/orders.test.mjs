@@ -1,6 +1,6 @@
 /* Food to order: totals, scaling, allergies in flavors and notes, days, home kitchen rules and wording. */
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import * as F from '../../src/core/safety.js'; import { termLines, per } from '../../src/core/words.js'; import { setClock, addD, today } from '../../src/core/util.js';
+import { withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import * as F from '../../src/core/safety.js'; import { termLines, per, labelText } from '../../src/core/words.js'; import { setClock, addD, today } from '../../src/core/util.js';
 setClock(() => new Date('2026-12-22T17:00:00Z'));
 const c = { id: 'c', name: 'Ruby', slug: 'ruby', trade: 'baker', services: ['order'], depositPct: 100, balanceDays: 1, cancelDays: 3, orderMin: 25, delivery: 15, leadDays: 3, ordersADay: 2, openDays: [2, 3, 4, 5, 6], openFrom: '10:00', openTo: '18:00', kitchen: 'home', area: 'atlF', mins: {}, blocked: ['2027-01-02'], target: 35, rushHours: 0, rushFee: 0 };
 const recipes = { flour: { name: 'Cookies', chefId: 'c', serves: 2, allergens: [], ing: [{ q: 4, u: 'cup', n: 'flour', a: 'Pantry', c: 3 }, { q: 1, u: 'lb', n: 'butter', a: 'Dairy', c: 5 }] } };
@@ -17,3 +17,7 @@ test('an allergy is caught in the recipe, the flavor and a custom note', () => {
 test('days close for notice, days off, weekdays and when full', () => run([['k', {}]], {}, () => { const d = x => F.shut({ ...c }, x); assert.equal(d(addD(today(), 2)), 'soon'); assert.equal(d('2027-01-02'), 'closed'); assert.equal(d('2027-01-03'), 'closed'); assert.equal(d('2027-01-07'), 'full'); assert.equal(d('2027-01-08'), ''); }));
 test('a home kitchen is told when an item needs a fridge', () => { run([['k', {}]], {}, () => assert.equal(F.permit(J())[0], 'ok')); run([['k', { t: 'cheesecake topping' }]], {}, () => assert.equal(F.permit(J())[0], 'no')); });
 test('agreement wording and prices read well', () => { run([['k', {}]], {}, () => { const t = termLines(J()).join(' '); assert.doesNotMatch(t, /undefined|NaN|\bguest/); assert.match(t, /pick/i); }); assert.equal(per(menus.k), 'a dozen'); assert.equal(per(menus.z), 'each'); });
+test('a note is never passed as safe on its own, and home food made with meat is flagged', () => {
+  run([['k', { t: 'dip half in milk chocolate' }]], { allergies: ['tree nuts'] }, () => assert.equal(F.risks(J()).blind.length, 1)); recipes.flour.ing.push({ q: 1, u: 'lb', n: 'ground beef', a: 'Meat and fish', c: 5 }); run([['k', {}]], {}, () => assert.equal(F.permit(J())[0], 'no')); recipes.flour.ing.pop();
+});
+test('a label names the flavor and what is in it', () => { const t = labelText({ name: 'Cake' }, [], ['wheat', 'peanuts'], { name: 'Ruby', kitchen: 'home' }, { s: 'Small', f: 'Peanut butter', t: '' }); assert.match(t, /^Cake, Small, Peanut butter/); assert.match(t, /Contains: wheat, peanuts/); assert.match(t, /Add what goes into: Peanut butter/); });

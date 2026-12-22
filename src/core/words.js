@@ -15,7 +15,7 @@ export const per = x => { const u = x.service === 'order' ? x.unit || 'each' : (
 /** The profit screens count meals, people or items. */
 export const one = j => j && isOrder(j) ? 'an item' : j?.service === 'class' ? 'a person' : 'a meal';
 /** Text for a package label. Georgia asks for ingredients by weight, which only the maker knows, so they finish it. */
-export const labelText = (mn, rs, has, c) => [mn.name, rs.length ? 'Ingredients: ' + [...new Set(rs.flatMap(r => r.ing.map(i => i.n)))].join(', ') : 'Ingredients: ', has.length ? 'Contains: ' + has.join(', ') : '', 'Net weight: ', c.name, c.homeId || '', c.homePhone || '', c.kitchen === 'home' ? HOME_NOTICE : ''].filter(Boolean).join('\n');
+export const labelText = (mn, rs, has, c, l) => [[mn.name, l?.s, l?.f].filter(Boolean).join(', '), rs.length ? 'Ingredients: ' + [...new Set(rs.flatMap(r => r.ing.map(i => i.n)))].join(', ') : 'Ingredients: ', l?.f || l?.t ? `Add what goes into: ${[l.f, l.t].filter(Boolean).join(', ')}` : '', has.length ? 'Contains: ' + has.join(', ') : '', 'Net weight: ', c.name, c.homeId || '', c.homePhone || '', c.kitchen === 'home' ? HOME_NOTICE : ''].filter(Boolean).join('\n');
 export const what = j => isOrder(j) ? `${plural(units(j), 'item')} for ${j.how === 'delivery' ? 'delivery' : 'pickup'}` : j.service === 'class' ? plural(n(j.guests), 'person', 'people') : isPrep(j) ? `${n(j.guests)} people, ${n(j.meals)} meals each, ${plural(dates(j).length, 'week')}` : plural(n(j.guests), 'guest');
 export const first = j => /^the /i.test(j.client?.name || '') ? 'there' : (j.client?.name || 'there').split(' ')[0];
 export const termLines = j => {

@@ -1,14 +1,14 @@
 /* Wakes up the page the server drew: buttons, forms, live updates. Every change goes to the server, which decides. */
 import { S, all, blank, chef, job, me, myJobs } from '../core/state.js';
-import { h, m, n, r2, pd, ds, today, slug, plural, uid } from '../core/util.js';
-import { AL, CUIS, EQUIP, KINDS, RUNN, TAX, TRADE } from '../core/facts.js';
-import { dates, isOrder, line, units, wip, profit } from '../core/maths.js';
+import { h, m, n, r2, pd, ds, today, now, slug, plural, uid } from '../core/util.js';
+import { AL, CUIS, EQUIP, KINDS, RUNN, TAX, TRADE, scan } from '../core/facts.js';
+import { dates, isOrder, line, lines, lineTxt, units, wip, profit } from '../core/maths.js';
 import { busy, detect, groceries, qty, shut } from '../core/safety.js';
 import { go } from '../core/routes.js';
 import { get, v, clearF, picked, safeUrl, ico, sums } from '../ui/draw.js';
 import { labelText } from '../core/words.js';
 import { howOf } from '../ui/client.js';
-import { qForm, qPrev, qRows, qTot } from '../ui/chef.js';
+import { qForm, qPrev, qRisk, qRows, qTot } from '../ui/chef.js';
 import { bubbles, T } from '../ui/messages.js';
 import { draw, drawSheet as sheetHtml, prepare, readCart } from '../ui/render.js';
 import { act, post, reload, here, sendPhoto, draftMenu } from './api.js';
@@ -72,8 +72,8 @@ const saveCart = () => { try { sessionStorage.setItem('cart:' + (view === 'book'
 const sameLine = (a, b) => a.id === b.id && a.s === b.s && a.f === b.f && a.t === b.t;
 const stepMsg = k => {
   const c = chef(id), nm = c.name.split(' ')[0], d = v('b_date'), o = v('b_sv') === 'order';
-  if (k === 0 && o && !(S.f.b_cart || []).length) return String(v('b_cus')).trim() ? 'Tap “Add to my order” so your request is included.' : 'Add something to your order first.';
-  if (k === 1 && o) { if (!d) return 'Pick a date first.'; const no = shut(c, d); if (no) return no === 'soon' ? `${nm} needs more time than that. Pick a later date.` : no === 'full' ? 'That day is full. Pick another.' : 'That day is closed. Pick another.'; const t = v('b_time'); return t < c.openFrom || t > c.openTo ? 'Pick a time inside the opening hours.' : ''; }
+  if (k === 0 && o) { if (String(v('b_cus')).trim()) return 'Tap “Add to my order” so your request is included, or clear it.'; if (!(S.f.b_cart || []).length) return 'Add something to your order first.'; }
+  if (k === 1 && o) { if (!d) return 'Pick a date first.'; const no = shut(c, d); if (no) return no === 'soon' ? `${nm} needs more time than that. Pick a later date.` : no === 'full' ? 'That day is full. Pick another.' : 'That day is closed. Pick another.'; const t = v('b_time'); if (d === today() && t <= now().slice(11, 16)) return 'That time has passed. Pick a later time or another day.'; return t < c.openFrom || t > c.openTo ? 'Pick a time inside the opening hours.' : ''; }
   if (k === 1) { if (!d || d < today()) return 'Pick a date first.'; const hit = dates({ service: v('b_sv'), date: d, weeks: v('b_weeks') }).find(x => busy(id, x)); if (hit) return hit === d ? 'That date is taken. Pick another.' : 'One of those weeks is not free. Pick another start or fewer weeks.'; if (n(v('b_guests')) < 1) return 'How many people are eating?'; }
   if (k === 3 && !String(v('b_addr')).trim() && !(o && howOf(c) === 'pickup')) return o ? 'Add the address for the delivery.' : v('b_sv') === 'event' ? 'Add the address of the event.' : v('b_sv') === 'class' ? 'Add the address for the class.' : `Add the address where ${nm} will cook.`;
   if (k === 4) { if (!get('b_name').trim()) return 'Add your name.'; if (!S.user && !/^\S+@\S+\.\S+$/.test(get('b_email').trim())) return 'Add your email so we can send your quote.'; if (get('b_sms', false) === true && get('b_phone').replace(/\D/g, '').length < 10) return 'Add a mobile number to get texts.'; }
@@ -94,21 +94,21 @@ async function sendCode(email) {
 const tabUrl = t => { const u = new URL(location.href); t ? u.searchParams.set('tab', t) : u.searchParams.delete('tab'); u.searchParams.delete('stripe'); history.replaceState(null, '', u); };
 /** The lines on the quote being written, ready to change. */
 const qItems = () => S.f.q_items ||= qRows(wip(job(id))).map(l => ({ ...l }));
-const quoteArgs = () => { const j = job(id), q = qForm(wip(j)); return { id, q, alOk: get('q_ok', undefined), blindOk: get('q_blind', undefined), miles: get('q_miles', undefined), food: get('q_food', undefined) }; };
+const quoteArgs = () => { const j = job(id), q = qForm(wip(j)); return { id, q, alOk: get('q_ok', undefined), blindOk: get('q_blind', undefined), blindFor: S.risk?.blind, alFor: S.risk?.clash, miles: get('q_miles', undefined), food: get('q_food', undefined) }; };
 const A = {
   addto: k => {
     const x = S.d.menus[k], l = line(x, { s: v('i_s'), f: v('i_f'), t: v('i_t'), q: v('i_q', x.minQty) }), y = { id: k, s: l.s, f: l.f, t: l.t, q: l.q }, near = (view === 'chef' || view === 'book') && id === x.chefId;
     let cart = near ? S.f.b_cart || [] : []; if (!near) try { cart = readCart(sessionStorage.getItem('cart:' + x.chefId), x.chefId); } catch {}
     const had = cart.find(z => sameLine(z, y)); if (had) had.q = Math.min(500, had.q + y.q); else cart.push(y); S.sheet = null;
     if (!near) return location.assign(go('book-' + x.chefId, 'cart=' + encodeURIComponent(JSON.stringify(cart))));
-    S.f.b_cart = cart; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order');
+    S.f.b_cart = cart; S.cartLost = false; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order');
   },
   addcus: () => { const t = get('b_cus').trim(); if (!t) return toast('Say what you would like made'); (S.f.b_cart ||= []).push({ id: '', s: '', f: '', t, q: 1 }); S.f.b_cus = ''; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order'); },
   oneup: i => { S.f.b_cart[+i].q = Math.min(500, S.f.b_cart[+i].q + 1); saveCart(); saveBook(); render(); },
   less: i => { const l = S.f.b_cart[+i], lo = n(S.d.menus[l.id]?.minQty) || 1; l.q > lo ? l.q-- : S.f.b_cart.splice(+i, 1); saveCart(); saveBook(); render(); },
   zadd: () => { (S.f.mn_z ||= []).push({ n: '', p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|mn_z"]')].at(-1)?.focus(); }, zdel: i => { S.f.mn_z.splice(+i, 1); render(); },
   qdel: i => { qItems().splice(+i, 1); render(); }, qcus: () => { qItems().push({ id: '', n: '', u: '', s: '', f: '', t: '', q: 1, p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|q_items"]')].at(-1)?.focus(); },
-  copylabel: k => { const x = S.d.menus[k], rs = (x.recipeIds || []).map(r => S.d.recipes[r]).filter(Boolean); copy(labelText(x, rs, [...new Set(rs.flatMap(r => detect(r)))], me()), 'Label text copied'); },
+  copylabel: i => { const l = lines(job(id))[i], x = S.d.menus[l.id], rs = (x.recipeIds || []).map(r => S.d.recipes[r]).filter(Boolean); copy(labelText(x, rs, [...new Set([...rs.flatMap(r => detect(r)), ...scan({ n: lineTxt(l) }).has])], me(), l), 'Label text copied'); },
   inc: (k, d, lo) => { const e = document.getElementById(k); if (/^i_/.test(k)) { S.f[k] = String(Math.min(500, Math.max(n(lo), n(e.value) + n(d)))); return showSheet(); } e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
   day: (k, d) => { S.f[k] = d; S.err = ''; saveBook(); render(); }, cm: (d, cur) => { const x = pd(cur + '-01'); x.setMonth(x.getMonth() + +d); S.cm = ds(x).slice(0, 7); render(); },
   sheet: (k, x) => { if (k === 'menu') clearF('i_'); S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
@@ -120,7 +120,7 @@ const A = {
   star: k => { S.f.rv_s = +k; render(); }, review: () => { const s = n(v('rv_s', S.d.reviews[id]?.stars)); if (!s) return toast('Tap a star first'); run('review', { id, stars: s, text: get('rv_t') }, () => clearF('rv_')); },
   tip: (_, a) => S.cfg.stripe && chef(job(id).chefId)?.card ? run('pay', { id, kind: 'tip', amount: +a }) : run('sent', { id, kind: 'tip', amount: +a, method: get('p_tm') }),
   pay: (_, kind) => run('pay', { id, kind }), sent: (_, kind, a) => run('sent', { id, kind, amount: +a, method: get('p_m') }),
-  approve: (_, total) => { if (get('s_al', false) !== true) return fail('Tick the allergy line so the chef knows it is complete.'); const name = get('s_name').trim(); if (name.length < 2) return fail('Type your name to sign.'); run('approve', { id, name, allergies: true, total: +total }, () => { clearF('s_'); top0(); }); },
+  approve: (_, total) => { if (get('s_al', false) !== true) return fail('Tick the line that says your allergy list is complete.'); const name = get('s_name').trim(); if (name.length < 2) return fail('Type your name to sign.'); run('approve', { id, name, allergies: true, total: +total }, () => { clearF('s_'); top0(); }); },
   change: () => { const t = get('s_ch').trim(); if (!t) return toast('Say what you would like changed'); run('change', { id, text: t }, () => { clearF('s_'); top0(); }); },
   cancel: (_, back) => { S.sheet = null; run('cancel', { id, back: +back }, top0); }, decline: () => run('decline', { id }), refunded: () => run('refunded', { id }), archive: () => run('archive', { id }), repeat: k => run('repeat', { id: k }),
   fill: (_, k) => { S.f.msg = T[k](job(id)); S.f.say = k; $('#bar')._h = ''; render(); $('#msg').focus(); }, tmsg: (_, k) => location.assign(go('reply-' + id, 'say=' + k)),
@@ -179,7 +179,7 @@ document.addEventListener('submit', e => { if (!e.target.dataset.s) return; e.pr
 document.addEventListener('input', e => {
   const t = e.target; if (t.dataset.row) { const [k, f, w] = t.dataset.row.split('|'); (w === 'q_items' ? qItems() : S.f[w || 'r_rows'])[k][f] = t.value; } else if (t.dataset.g) S.f[t.dataset.g] = t.value; else if (t.id && t.type !== 'file') S.f[t.id] = t.type === 'checkbox' ? t.checked : t.value;
   if ($('#isum') && /^i_q$/.test(t.id)) { const x = S.d.menus[S.sheet?.[1]]; if (x) { const l = line(x, { s: v('i_s'), q: v('i_q', x.minQty) }); $('#isum').textContent = m(l.p * l.q); } }
-  if ($('#qprev') && (t.id?.startsWith('q_') || t.dataset.row?.endsWith('q_items'))) { const j = wip(job(id)); $('#qprev').innerHTML = qPrev(j); $('#qsum').innerHTML = sums(j, qForm(j)); $('#qtot').innerHTML = qTot(j); }
+  if ($('#qprev') && (t.id?.startsWith('q_') || t.dataset.row?.endsWith('q_items'))) { const j = wip(job(id)); $('#qprev').innerHTML = qPrev(j); $('#qsum').innerHTML = sums(j, qForm(j)); $('#qtot').innerHTML = qTot(j); if ($('#qrisk') && /\|[nt]\|q_items$/.test(t.dataset.row || '')) $('#qrisk').innerHTML = qRisk(job(id)); }
   if (t.id === 'j_q') render(); saveBook();
 });
 document.addEventListener('change', e => {
@@ -190,7 +190,7 @@ document.addEventListener('change', e => {
   if (t.dataset.visit) return quiet('visit', { id, date: t.dataset.visit.split('|')[1], on: t.checked });
   if (t.id === 'q_food') return run('saveq', quoteArgs(), () => clearF('q_'));
   if (t.id === 'q_add') { const x = S.d.menus[t.value]; if (x) qItems().push(line({ ...x, id: t.value })); delete S.f.q_add; return render(); }
-  if (/^i_/.test(t.dataset.g || t.id)) return showSheet();
+  if (/^i_/.test(t.dataset.g || t.id)) { if (t.type === 'radio') showSheet(); return; } // redrawing on a typed field would swallow the tap that left it
   if (/^c_.*_trade$/.test(t.id)) { const p = t.id.slice(0, -5); if (id === 'new') { for (const k of KINDS) S.f[p + 'sv_' + k] = TRADE[t.value][2].includes(k); for (const k of ['depositPct', 'cancelDays', 'balanceDays']) delete S.f[p + k]; } return render(); }
   if (t.id === 'jm') { clearF('q_'); delete S.f.jm; return run('menufor', { id, menuId: t.value }); }
   if (/^pm_/.test(t.id)) { const k = t.id.slice(3), x = t.value; delete S.f[t.id]; return run('permit', { id, k, v: x }); }
@@ -202,7 +202,9 @@ $('#sheet').addEventListener('close', () => { S.sheet = null; S.err = ''; }); $(
 addEventListener('pageshow', e => { if (e.persisted) { lock(false); refresh(true); } });
 
 /* ---------- start ---------- */
-if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } else if (x && new URLSearchParams(location.search).get('cart')) Object.assign(S.f, x.f, { b_cart: S.f.b_cart, b_sv: S.f.b_sv }); } catch {} S.f.b_cart = readCart(JSON.stringify(S.f.b_cart || []), id); saveCart(); render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
+if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } else if (x && new URLSearchParams(location.search).get('cart')) Object.assign(S.f, x.f, { b_cart: S.f.b_cart, b_sv: S.f.b_sv }); } catch {}
+  // The order kept with this page wins, unless the address brought its own.
+  let kept = null; try { kept = sessionStorage.getItem('cart:' + id); } catch {} const q0 = new URLSearchParams(location.search), own = q0.get('cart') || (q0.get('again') && S.again?.service === 'order'); S.f.b_cart = readCart(kept !== null && !own ? kept : JSON.stringify(S.f.b_cart || []), id); saveCart(); render(); bookStart(); if (location.search) { saveBook(); history.replaceState(null, '', location.pathname); } }
 else if (view === 'chef') { try { S.f.b_cart = readCart(sessionStorage.getItem('cart:' + id), id); } catch {} render(); } else if (view === 'explore') { try { Object.assign(S.f, JSON.parse(sessionStorage.getItem('find') || '{}')); } catch {} render(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
 try { const x = JSON.parse(sessionStorage.getItem('toast') || 'null'); sessionStorage.removeItem('toast'); if (x) toast(...x); } catch {}
 { const q = new URLSearchParams(location.search), paid = view === 'booking' && q.get('paid'), st = q.get('stripe');

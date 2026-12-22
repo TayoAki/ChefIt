@@ -8,7 +8,9 @@ export const isOrder = j => j.service === 'order';
    The ones on a quote win over the ones first asked for. */
 export const lines = j => j.quote?.items || j.items || [];
 /** Turn a choice from the shop window into a line, at the menu's own price. */
-export const line = (mn, o = {}) => { const z = (mn.sizes || []).find(y => y.n === o.s) || mn.sizes?.[0]; return { id: mn.id, n: mn.name, u: mn.unit || '', s: z?.n || '', f: (mn.flavors || []).includes(o.f) ? o.f : mn.flavors?.[0] || '', t: String(o.t || '').trim().slice(0, 300), q: Math.min(500, Math.max(n(mn.minQty) || 1, Math.round(n(o.q)) || 1)), p: n(z ? z.p : mn.price), x: n(z?.x) || 1 }; };
+export const line = (mn, o = {}) => { const z = (mn.sizes || []).find(y => y.n === o.s) || mn.sizes?.[0]; return { id: mn.id, n: mn.name, u: mn.unit || '', s: z?.n || '', f: (mn.flavors || []).includes(o.f) ? o.f : mn.flavors?.[0] || '', t: String(o.t || '').trim().slice(0, 1000), q: Math.min(500, Math.max(n(mn.minQty) || 1, Math.round(n(o.q)) || 1)), p: n(z ? z.p : mn.price), x: n(z?.x) || 1 }; };
+/** The longest request someone can write on one line of an order. */
+export const NOTE = 1000;
 export const lineTxt = l => [l.s, l.f, l.t].filter(Boolean).join(', ');
 export const lineQty = l => `${n(l.q)} ${l.u && l.u !== 'each' ? '× ' + l.u : '×'}`;
 /** The whole order as one menu, so allergy checks and shopping treat it like any other. bare: lines with no recipe behind them. */
@@ -41,7 +43,7 @@ export const freeze = j => { const q = thaw(quote(j)), x = { ...j, quote: q }, c
 export const defQ = j => { const c = chef(j.chefId) || {}, mn = menuOf(j); const soon = (pd(j.date) - pd(j.createdAt || today())) / 36e5 < n(c.rushHours); const [from, min] = { prep: [c.prepFrom, c.prepMin], event: [c.eventFrom, c.eventMin], class: [c.classFrom, c.classMin], order: [0, c.orderMin] }[j.service] || [c.from, c.min]; return { ...(isOrder(j) ? { items: j.items || [] } : {}), price: n(mn?.price) || n(from), min: n(min), travel: isOrder(j) ? (j.how === 'delivery' ? n(c.delivery) : 0) : n(c.travel), rush: soon ? n(c.rushFee) : 0, helper: 0, discount: 0, gmode: 'in', gest: groEst(j), taxOn: true, rate: '', depPct: n(c.depositPct) || 40, note: '' }; };
 export const quote = j => ({ ...defQ(j), ...(j.quote || {}) });
 /* What a sent quote pins down, so later edits to rates, recipes or settings cannot move a price the client has seen. */
-export const FROZEN = ['rates', 'cover', 'dep', 'cancelDays', 'balanceDays'];
+export const FROZEN = ['auto', 'rates', 'cover', 'dep', 'cancelDays', 'balanceDays'];
 export const thaw = q => Object.fromEntries(Object.entries(q).filter(([k]) => !FROZEN.includes(k)));
 export const SENT = ['quoted', 'approved', 'booked'];
 export const wip = j => j.draft ? { ...j, menuId: j.draft.menuId ?? j.menuId, food: j.draft.food ?? j.food, quote: j.draft.quote ? thaw({ ...quote(j), ...j.draft.quote }) : j.quote } : j; // unsent work stays off the client's page
