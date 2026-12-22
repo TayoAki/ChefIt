@@ -1,0 +1,182 @@
+/* Wakes up the page the server drew: buttons, forms, live updates. Every change goes to the server, which decides. */
+import { S, all, blank, chef, job, me, myJobs } from '../core/state.js';
+import { h, n, r2, pd, ds, today, slug, plural, uid } from '../core/util.js';
+import { AL, CUIS, EQUIP, RUNN, TAX } from '../core/facts.js';
+import { dates, units, wip, profit } from '../core/maths.js';
+import { busy, groceries, qty } from '../core/safety.js';
+import { go } from '../core/routes.js';
+import { get, v, clearF, picked, safeUrl, ico, sums } from '../ui/draw.js';
+import { qForm, qPrev, qTot } from '../ui/chef.js';
+import { bubbles, T } from '../ui/messages.js';
+import { draw, drawSheet as sheetHtml, prepare } from '../ui/render.js';
+import { act, post, reload, here, sendPhoto, draftMenu } from './api.js';
+
+const $ = q => document.querySelector(q), page = JSON.parse($('#state').textContent);
+let view = page.view, id = page.id, dirty = false, last = '', busyNow = false, stop, tick;
+const fill = x => Object.assign(S, x, { d: { ...blank().d, ...x.d } });
+fill(page.state); prepare(view, id, new URLSearchParams(location.search));
+
+/* ---------- drawing ---------- */
+const set = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = html; } };
+function showSheet() {
+  const d = $('#sheet'); if (!S.sheet) { if (d.open) d.close(); return; }
+  const x = sheetHtml(); if (!x) { S.sheet = null; if (d.open) d.close(); return; }
+  set(d, `<button class="rnd" data-a="shut" aria-label="Close">${ico('x')}</button>${x}`); if (!d.open) d.showModal();
+}
+function render() {
+  const ae = document.activeElement, fid = ae?.id, sel = ae?.selectionStart, key = view + id + S.jt + S.bs, rails = [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].map(e => e.scrollLeft);
+  let p; try { p = draw(view, id); } catch (e) { console.error(e); p = { html: `<h1>This screen did not load</h1><p>${h(e.message)}</p>`, bar: '', tabs: '' }; }
+  $('#view').innerHTML = p.html; dirty = false; set($('#bar'), p.bar); $('#tabs').hidden = !p.tabs; $('#tabs').innerHTML = p.tabs;
+  if (key === last) { [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].forEach((e, i) => { e.scrollLeft = rails[i] || 0; }); refocus(fid, sel); } else showTab();
+  last = key; showSheet();
+}
+function refocus(fid, sel) { const e = fid && document.getElementById(fid); if (e && e !== document.activeElement) { e.focus({ preventScroll: true }); try { if (sel != null) e.setSelectionRange(sel, sel); } catch {} } }
+const showTab = () => { const t = $('.sub [aria-selected=true]'); if (t) t.parentNode.scrollLeft = t.offsetLeft - 60; };
+const top0 = () => scrollTo(0, 0);
+const fail = t => { S.err = t; render(); const e = $('dialog[open] [role=alert]') || $('[role=alert]'); e?.scrollIntoView({ block: 'center' }); };
+function toast(t, undo) { const e = $('#toast'); e.textContent = t; if (undo) { const b = document.createElement('button'); b.textContent = 'Undo'; b.onclick = () => { e.hidden = true; run(undo[0], undo[1]); }; e.append(b); } e.hidden = false; clearTimeout(tick); tick = setTimeout(() => { e.hidden = true; }, undo ? 7000 : 3500); }
+const leave = (url, t, undo) => { if (t) try { sessionStorage.setItem('toast', JSON.stringify([t, undo])); } catch {} location.href === new URL(url, location.href).href ? location.reload() : location.assign(url); };
+const typing = () => { const e = document.activeElement; return !!e && !!e.closest('#view,#sheet,#bar') && /INPUT|TEXTAREA|SELECT/.test(e.tagName) && !/checkbox|radio/.test(e.type); };
+/** Take in fresh records. A half-typed form is left alone until the person moves on. */
+function take(p, force) {
+  if (p.view !== view || p.id !== id) return force ? location.reload() : undefined; const was = JSON.stringify(S.d) + JSON.stringify(S.tax); fill(p.state); if (!force && was === JSON.stringify(S.d) + JSON.stringify(S.tax)) return;
+  const box = $('#msgs'); if (box && !force) { const x = bubbles(id, box.dataset.side); if (box.innerHTML !== x) { box.innerHTML = x; scrollTo(0, document.body.scrollHeight); } seen(); }
+  if (typing() && !force) dirty = true; else render();
+}
+
+/* ---------- changes ---------- */
+const lock = on => { busyNow = on; document.body.toggleAttribute('data-busy', on); };
+/** Ask the server to do something, then show what came back. */
+async function run(action, args, after) {
+  if (busyNow) return; lock(true);
+  try { const o = await act(action, args); S.err = ''; after?.(o); if (o.url) return location.assign(o.url); if (o.go) return leave(o.go, o.toast, o.undo); lock(false); if (o.page) take(o.page, true); if (o.toast) toast(o.toast, o.undo); return o; }
+  catch (e) { lock(false); fail(e.message); if (!$('[role=alert]')) toast(e.message); }
+}
+/** Small ticks: no waiting, no error box. */
+const quiet = (action, args) => act(action, args).then(o => { if (o.page) take(o.page, true); if (o.toast) toast(o.toast); }).catch(e => { toast(e.message); refresh(true); });
+const refresh = force => reload().then(p => { if (p.go || p.view === 'signin') return location.reload(); take(p, force); }).catch(() => {});
+const copy = (t, ok) => navigator.clipboard?.writeText(t).then(() => toast(ok), () => toast('Copying is blocked here')) ?? toast('Copying is blocked here');
+let seenAt = 0;
+function seen() { const side = view === 'chat' ? 'client' : view === 'reply' ? 'chef' : ''; if (!side || document.hidden) return; const x = Math.max(0, ...all('messages', y => y.jobId === id && y.by !== side && !y.seen).map(y => y.n)); if (x > seenAt) { seenAt = x; post('/api/do', { action: 'seen', args: { id, side }, path: here() }).catch(() => { seenAt = 0; }); } }
+
+/* ---------- the booking form ---------- */
+const saveBook = () => { if (view !== 'book') return; try { sessionStorage.setItem('book:' + id, JSON.stringify({ f: Object.fromEntries(Object.entries(S.f).filter(([k]) => k.startsWith('b_'))), bs: S.bs })); } catch {} };
+const bookStart = () => { S.f.b_id ||= uid(); };
+const stepMsg = k => {
+  const c = chef(id), nm = c.name.split(' ')[0], d = v('b_date');
+  if (k === 1) { if (!d || d < today()) return 'Pick a date first.'; const hit = dates({ service: v('b_sv'), date: d, weeks: v('b_weeks') }).find(x => busy(id, x)); if (hit) return hit === d ? 'That date is taken. Pick another.' : 'The chef is busy on one of those weeks. Pick another start or fewer weeks.'; if (n(v('b_guests')) < 1) return 'How many people are eating?'; }
+  if (k === 3 && !String(v('b_addr')).trim()) return `Add the address where ${nm} will cook.`;
+  if (k === 4) { if (!get('b_name').trim()) return 'Add your name.'; if (!S.user && !/^\S+@\S+\.\S+$/.test(get('b_email').trim())) return 'Add your email so we can send your quote.'; if (get('b_sms', false) === true && get('b_phone').replace(/\D/g, '').length < 10) return 'Add a mobile number to get texts.'; }
+  return '';
+};
+const step = k => { S.bs = k; S.err = ''; saveBook(); render(); top0(); };
+function sendBook() {
+  const p = v('b_sv') === 'prep';
+  return run('book', { id: S.f.b_id, chefId: id, service: v('b_sv'), date: v('b_date'), time: v('b_time'), guests: n(v('b_guests')), meals: p ? n(v('b_meals')) : 1, weeks: p ? n(v('b_weeks')) : 1, menuId: v('b_menu'), name: v('b_name'), phone: v('b_phone'), address: v('b_addr'), area: v('b_area'), allergies: AL.filter(a => v('b_al_' + slug(a))), other: v('b_other'), severe: v('b_sev') === 'yes', diet: v('b_diet'), equip: EQUIP.filter(a => v('b_eq_' + slug(a))), food: v('b_food'), gear: v('b_gear'), occasion: v('b_occ'), budget: n(v('b_budget')), notes: v('b_notes'), sms: v('b_sms') === true }, () => { try { sessionStorage.removeItem('book:' + id); } catch {} });
+}
+
+/* ---------- signing in ---------- */
+async function sendCode(email) {
+  if (busyNow) return; lock(true); try { await post('/api/signin', { email }); S.f.si_to = email.trim().toLowerCase(); S.f.si_code = ''; S.err = ''; lock(false); if (view === 'book') S.sheet = ['code']; render(); $('#si_code')?.focus(); } catch (e) { lock(false); fail(e.message); }
+}
+
+/* ---------- buttons ---------- */
+const tabUrl = t => { const u = new URL(location.href); t ? u.searchParams.set('tab', t) : u.searchParams.delete('tab'); u.searchParams.delete('stripe'); history.replaceState(null, '', u); };
+const quoteArgs = () => { const j = job(id), q = qForm(wip(j)); return { id, q, alOk: get('q_ok', undefined), blindOk: get('q_blind', undefined), miles: get('q_miles', undefined) }; };
+const A = {
+  inc: (k, d, lo) => { const e = document.getElementById(k); e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
+  day: (k, d) => { S.f[k] = d; S.err = ''; saveBook(); render(); }, cm: (d, cur) => { const x = pd(cur + '-01'); x.setMonth(x.getMonth() + +d); S.cm = ds(x).slice(0, 7); render(); },
+  sheet: (k, x) => { S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
+  filt: (k, x) => { S.f[k] = v(k) === x ? 'any' : x; render(); }, clearx: () => { clearF('x_'); S.sheet = null; render(); }, search: () => { S.sheet = null; render(); top0(); },
+  bnext: () => { const e = stepMsg(S.bs); if (e) return fail(e); step(S.bs + 1); }, bback: () => step(Math.max(0, S.bs - 1)), bgo: k => step(+k),
+  bsend: () => { for (const k of [1, 3, 4]) { const e = stepMsg(k); if (e) { S.bs = k; return fail(e); } } saveBook(); S.user ? sendBook() : sendCode(get('b_email')); },
+  resend: () => { S.f.si_email = S.f.si_to; S.f.si_to = ''; S.err = ''; render(); }, signout: () => post('/api/signin', {}, 'DELETE').then(() => leave('/', 'Signed out'), e => toast(e.message)),
+  wk: k => { S.wk = Math.max(0, S.wk + +k); render(); }, jt: t => { S.jt = t; S.err = ''; clearF('q_'); tabUrl(t === 'overview' ? '' : t); render(); }, per: p => { S.per = p; render(); }, set: (k, x) => { S.f[k] = x; tabUrl(['now', 'menus', 'all'].includes(x) ? '' : x); render(); },
+  star: k => { S.f.rv_s = +k; render(); }, review: () => { const s = n(v('rv_s', S.d.reviews[id]?.stars)); if (!s) return toast('Tap a star first'); run('review', { id, stars: s, text: get('rv_t') }, () => clearF('rv_')); },
+  tip: (_, a) => S.cfg.stripe && chef(job(id).chefId)?.card ? run('pay', { id, kind: 'tip', amount: +a }) : run('sent', { id, kind: 'tip', amount: +a, method: get('p_tm') }),
+  pay: (_, kind) => run('pay', { id, kind }), sent: (_, kind, a) => run('sent', { id, kind, amount: +a, method: get('p_m') }),
+  approve: (_, total) => { if (get('s_al', false) !== true) return fail('Tick the allergy line so the chef knows it is complete.'); const name = get('s_name').trim(); if (name.length < 2) return fail('Type your name to sign.'); run('approve', { id, name, allergies: true, total: +total }, () => { clearF('s_'); top0(); }); },
+  change: () => { const t = get('s_ch').trim(); if (!t) return toast('Say what you would like changed'); run('change', { id, text: t }, () => { clearF('s_'); top0(); }); },
+  cancel: (_, back) => { S.sheet = null; run('cancel', { id, back: +back }, top0); }, decline: () => run('decline', { id }), refunded: () => run('refunded', { id }), archive: () => run('archive', { id }), repeat: k => run('repeat', { id: k }),
+  fill: (_, k) => { S.f.msg = T[k](job(id)); S.f.say = k; $('#bar')._h = ''; render(); $('#msg').focus(); }, tmsg: (_, k) => location.assign(go('reply-' + id, 'say=' + k)),
+  copymsg: () => { const t = get('msg').trim() || [...document.querySelectorAll('.msgs .me')].at(-1)?.firstChild?.textContent; t ? copy(t, 'Copied. Paste it into a text.') : toast('Write a message first'); },
+  editjob: () => run('editjob', { id, date: get('e_date'), time: get('e_time'), guests: n(get('e_guests')), meals: n(get('e_meals', 1)), weeks: n(get('e_weeks', 1)), area: get('e_area'), address: get('e_addr'), miles: get('e_miles'), allergies: picked('e_al', AL), other: get('e_other'), severe: get('e_sev', false) === true }, () => clearF('e_')),
+  label: x => { const [, k, state] = x.split('|'); S.sheet = null; run('label', { id, k, state }); },
+  aicheck: async () => { if (S.ai['c' + id]) return; S.ai['c' + id] = 1; render(); await run('aicheck', { id }); delete S.ai['c' + id]; render(); },
+  hand: () => { const to = get('ho'); if (!to) return toast('Choose a chef first'); run('hand', { id, to }); }, useprice: t => { S.f.q_price = t; render(); },
+  saveq: () => run('saveq', quoteArgs(), () => clearF('q_')), dropq: () => run('dropq', { id }, () => clearF('q_')), sendq: () => run('sendq', quoteArgs(), () => { clearF('q_'); S.jt = 'overview'; tabUrl(''); top0(); }),
+  nophoto: k => { S.f[k] = ''; S.ph[k] = {}; render(); },
+  copyg: () => { const j = job(id), ck = j.checks || {}; let a = ''; copy(groceries(j).filter(x => !ck['g_' + x.k]).map(x => (x.a !== a ? `\n${(a = x.a)}\n` : '') + `- ${qty(x.q, x.u)} ${x.n}`).join('\n').trim(), 'List copied'); },
+  resetg: () => run('resetg', { id }), done: () => run('done', { id }, () => { S.jt = 'profit'; tabUrl('profit'); }), hrs: () => run('hrs', { id, hours: n(get('jh')), miles: n(get('jmi')) }, () => { clearF('jh'); clearF('jmi'); }),
+  true: () => run('true', { id }), conf: (_, pay) => run('conf', { id, pay }), notcome: (_, pay) => run('notcome', { id, pay }), rec: () => { const a = n(get('rp_a')); if (!a) return toast('Enter the amount'); run('rec', { id, amount: a, kind: get('rp_k'), method: get('rp_m') }, () => clearF('rp_')); },
+  paylink: () => { const u = get('jl').trim(); if (u && !safeUrl(u)) return toast('Paste a full https:// link'); run('paylink', { id, link: u }, () => clearF('jl')); },
+  split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), use = on.length > 1 ? on : js.filter(j => ['booked', 'approved'].includes(j.status)), sum = use.reduce((a, j) => a + units(j), 0); if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * units(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
+  delrec: k => run('bin', { what: 'receipts', id: k }), delmenu: k => run('bin', { what: 'menus', id: k }), delrcp: k => run('bin', { what: 'recipes', id: k }),
+  rowadd: () => { S.f.r_rows.push({ q: '', u: '', n: '', a: 'Produce', c: '' }); render(); [...document.querySelectorAll('.ingr .n')].at(-1).focus(); }, rowdel: k => { S.f.r_rows.splice(+k, 1); render(); },
+  hide: on => run('hide', { on: !!on }), connect: () => run('connect', {}), openchef: (k, on) => run('openchef', { id: k, on: !!on }), domain: k => run('domain', { id: k, slug: get('o_s_' + k), domain: get('o_d_' + k) }, () => clearF('o_')),
+  saverates: () => run('saverates', { from: get('t_from'), to: get('t_to'), rates: Object.fromEntries(Object.keys(TAX).map(k => [k, n(get('t_r_' + k))])) }, () => clearF('t_')), droprates: () => run('droprates', {}, () => clearF('t_')),
+  aistop: () => stop?.abort(), aisave: () => { const x = S.ai[id].res; run('aisave', { menu: x, price: n(get('a_price')), jobId: job(id) ? id : '' }); },
+  csv: () => copy([['Date', 'Client', 'Charged before tax', 'Sales tax', 'Tips', 'Groceries', 'Other costs', 'Miles', 'Profit', 'Profit a meal'], ...myJobs().filter(j => j.status === 'done').map(j => { const p = profit(j); return [j.date, '"' + String(j.client.name).replace(/^[=+\-@\t]/, "'$&").replace(/"/g, '""') + '"', p.c.sub, p.c.tax, p.c.tip, r2(p.food), r2(p.other), p.miles, p.net, r2(p.per)]; })].map(r => r.join(',')).join('\n'), 'Copied. Paste it into a spreadsheet.'),
+};
+async function pickPhoto(k, f) { S.ph[k] = { busy: 1 }; render(); try { const x = await sendPhoto(f, k === 'rc_p'); S.f[k] = x.id; S.ph[k] = { url: x.url }; } catch (e) { S.ph[k] = { err: e.message }; } render(); }
+
+/* ---------- forms ---------- */
+const SUB = {
+  signin: () => sendCode(get('si_email')),
+  code: async next => { if (busyNow) return; lock(true); try { await post('/api/signin', { email: S.f.si_to, code: get('si_code') }); lock(false); if (view === 'book') { S.user = { email: S.f.si_to }; S.sheet = null; showSheet(); return sendBook(); } leave(next || '/bookings'); } catch (e) { lock(false); fail(e.message); } },
+  account: () => run('account', { name: get('ac_n'), phone: get('ac_p'), sms: get('ac_sms', false) === true }, () => clearF('ac_')),
+  msg: async (_, side) => { const t = get('msg').trim(); if (!t || busyNow) return; const say = S.f.say || ''; await run('msg', { id, side, text: t, way: side === 'chef' && say === 'way', rebook: side === 'chef' && (say === 'rebook' || /hold a date/.test(t)) }, () => { S.f.msg = ''; S.f.say = ''; $('#msg').value = ''; $('#bar')._h = ''; tabUrl(''); }); $('#msg')?.focus(); scrollTo(0, document.body.scrollHeight); },
+  receipt: () => { if (S.ph.rc_p?.busy) return fail('Wait for the photo to finish.'); run('receipt', { store: get('rc_s'), total: n(get('rc_t')), cat: get('rc_c'), date: get('rc_d') || today(), photo: v('rc_p'), jobId: id, parts: [...document.querySelectorAll('[id^=rs_]')].map(e => ({ jobId: e.id.slice(3), amt: r2(n(e.value)) })).filter(p => p.amt > 0) }); },
+  menu: () => { if (S.ph.mn_ph?.busy) return fail('Wait for the photo to finish.'); const old = S.d.menus[id] || {}; run('menu', { id, name: get('mn_n'), service: get('mn_s'), price: n(get('mn_p')), desc: get('mn_d'), hidden: get('mn_hid', false) === true, recipeIds: all('recipes', r => r.chefId === me().id).filter(r => get('mr_' + r.id, false) === true).map(r => r.id), img: v('mn_img', old.img || (old.name ? '' : 'table')), photo: v('mn_ph', old.photo || '') }); },
+  recipe: () => run('recipe', { id, name: get('r_n'), course: get('r_c'), serves: n(get('r_s')), allergens: picked('r_al', AL), steps: get('r_st'), ing: S.f.r_rows.filter(i => String(i.n).trim()).map(i => ({ q: n(i.q), u: i.u, n: i.n, a: i.a, c: n(i.c) })) }),
+  chef: k => {
+    if (S.ph.c_ph?.busy) return fail('Wait for the photo to finish.'); const p = 'c_' + k + '_', x = Object.fromEntries(['name', 'tag', 'areas', 'bio', 'pay', 'phone'].map(y => [y, get(p + y)])), old = me() || {};
+    for (const y of ['from', 'min', 'prepFrom', 'prepMin', 'travel', 'rushFee', 'rushHours', 'target', 'mileCost', 'depositPct', 'balanceDays', 'cancelDays']) x[y] = n(get(p + y));
+    run('chef', { ...x, services: ['dinner', 'prep'].filter(y => get(p + 'sv_' + y, false) === true), cuisines: picked(p + 'cu', CUIS), color: v(p + 'color', old.color || 'beet'), smsOk: get(p + 'sms', false) === true, payLink: document.getElementById(p + 'payLink') ? get(p + 'payLink') : old.payLink || '', blocked: get(p + 'blocked').split(/[,\s]+/).filter(Boolean), mins: Object.fromEntries(Object.keys(RUNN).map(y => [y, n(get(p + 'mn_' + y))])), photo: v('c_ph', old.photo || '') });
+  },
+  ai: async () => {
+    if (S.ai[id]?.busy) return; const cnt = n(get('a_n')); for (const k of ['a_style', 'a_n', 'a_srv', 'a_cost', 'a_oth', 'a_diet', 'a_ad']) S.f[k] = get(k, ''); const avoid = picked('a_al', AL); for (const a of AL) S.f['a_al_' + slug(a)] = avoid.includes(a);
+    delete S.f.a_price; stop = new AbortController(); S.ai[id] = { busy: true, stat: 'Thinking…' }; S.err = ''; render();
+    try { S.ai[id] = { res: await draftMenu({ jobId: job(id) ? id : '', service: v('a_sv', 'dinner'), count: cnt, serves: n(S.f.a_srv), style: S.f.a_style, cost: n(S.f.a_cost), avoid, other: S.f.a_oth, diet: S.f.a_diet, adapt: S.f.a_ad === true }, stop.signal, k => { S.ai[id].stat = k ? `Writing dish ${k} of ${cnt}…` : 'Naming the menu…'; const e = $('#aistat'); if (e) e.textContent = S.ai[id].stat; }) }; render(); }
+    catch (e) { delete S.ai[id]; e.name === 'AbortError' ? render() : fail(e.message); }
+  },
+};
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; e.preventDefault();
+  if (b.dataset.sure && !b.dataset.armed) { const o = b.textContent; b.dataset.armed = 1; b.textContent = b.dataset.sure; setTimeout(() => { delete b.dataset.armed; b.textContent = o; }, 4000); return; }
+  const [k, ...x] = b.dataset.a.split(':'); A[k]?.(...x);
+});
+document.addEventListener('submit', e => { if (!e.target.dataset.s) return; e.preventDefault(); const s = e.target.dataset.s, i = s.indexOf(':'), k = i < 0 ? s : s.slice(0, i); SUB[k]?.(...(k === 'code' ? [s.slice(i + 1)] : s.split(':').slice(1))); });
+document.addEventListener('input', e => {
+  const t = e.target; if (t.dataset.row) { const [k, f] = t.dataset.row.split('|'); S.f.r_rows[k][f] = t.value; } else if (t.dataset.g) S.f[t.dataset.g] = t.value; else if (t.id && t.type !== 'file') S.f[t.id] = t.type === 'checkbox' ? t.checked : t.value;
+  if ($('#qprev') && t.id?.startsWith('q_')) { const j = wip(job(id)); $('#qprev').innerHTML = qPrev(j); $('#qsum').innerHTML = sums(j, qForm(j)); $('#qtot').innerHTML = qTot(j); }
+  if (t.id === 'j_q') render(); saveBook();
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.type === 'file') { if (t.files?.[0]) pickPhoto(t.id, t.files[0]); return; }
+  if (t.dataset.lab && t.checked) { t.checked = false; return A.sheet('label', t.dataset.lab); }
+  if (t.dataset.ck) { const k = t.dataset.ck.split('|')[1]; (S.d.jobs[id].checks ||= {})[k] = t.checked; quiet('check', { id, k, on: t.checked }); return render(); }
+  if (t.dataset.visit) return quiet('visit', { id, date: t.dataset.visit.split('|')[1], on: t.checked });
+  if (t.id === 'jm') { clearF('q_'); delete S.f.jm; return run('menufor', { id, menuId: t.value }); }
+  if (/^pm_/.test(t.id)) { const k = t.id.slice(3), x = t.value; delete S.f[t.id]; return run('permit', { id, k, v: x }); }
+  if (t.dataset.re !== undefined || /^(b_(sv|menu)|a_sv)$/.test(t.dataset.g)) render(); else if (/^b_weeks$/.test(t.id)) render();
+});
+document.addEventListener('focusout', () => setTimeout(() => { if (dirty && !typing()) render(); }, 60));
+document.addEventListener('toggle', e => { if (e.target.dataset?.k) S.op[e.target.dataset.k] = e.target.open; }, true);
+$('#sheet').addEventListener('close', () => { S.sheet = null; S.err = ''; }); $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') e.target.close(); });
+addEventListener('pageshow', e => { if (e.persisted) { lock(false); refresh(true); } });
+
+/* ---------- start ---------- */
+if (view === 'book') { try { const x = JSON.parse(sessionStorage.getItem('book:' + id) || 'null'); if (x && !location.search) { Object.assign(S.f, x.f); S.bs = x.bs; } } catch {} render(); bookStart(); } else { draw(view, id); last = view + id + S.jt + S.bs; showTab(); } // draw() fills in form defaults; the server's HTML stays on screen
+try { const x = JSON.parse(sessionStorage.getItem('toast') || 'null'); sessionStorage.removeItem('toast'); if (x) toast(...x); } catch {}
+{ const q = new URLSearchParams(location.search), paid = view === 'booking' && q.get('paid'), st = q.get('stripe');
+  if (paid) toast((job(id)?.payments || []).some(p => !p.ok && p.card) ? 'Your payment is on its way' : 'Payment received. Thank you.'); if (st) toast(st === 'ready' ? 'Stripe is connected' : 'Stripe needs a little more from you'); if (q.get('old')) toast('That link was already used. Ask for a new code.');
+  if (paid || st || q.get('old') || q.get('say')) history.replaceState(null, '', location.pathname); }
+seen(); if (view === 'chat' || view === 'reply') scrollTo(0, document.body.scrollHeight);
+if (S.user && !['signin', 'account', 'book', 'explore', 'chef', 'recipe', 'menu', 'receipt', 'draft', 'profile', 'terms', 'privacy', 'gone'].includes(view)) {
+  const every = ['chat', 'reply'].includes(view) ? 6000 : 30000; setInterval(() => { if (!document.hidden && !busyNow && !S.sheet) refresh(); }, every); document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+}
+document.documentElement.dataset.ready = '1';

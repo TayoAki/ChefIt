@@ -1,0 +1,9 @@
+/* Added for the live site: a chef's own color, the skip link and the waiting state. */
+:root[data-c=leaf]{--act:light-dark(#1b6a42,#8fd6a9);--on:light-dark(#fff,#0f2418)}
+:root[data-c=ember]{--act:light-dark(#a8390f,#ffab85);--on:light-dark(#fff,#2d0d1a)}
+:root[data-c=slate]{--act:light-dark(#2c5a70,#9fcfe4);--on:light-dark(#fff,#0c2029)}
+.dot{display:inline-block;margin-right:8px;box-shadow:0 0 0 2px #fff;width:14px;height:14px;border-radius:50%;flex:none;background:#8a1240}.dot.c-leaf{background:#1b6a42}.dot.c-ember{background:#a8390f}.dot.c-slate{background:#2c5a70}
+.skip{position:absolute;left:-999px;z-index:9}.skip:focus{left:12px;top:12px;background:var(--card);padding:12px 18px;border-radius:14px;box-shadow:var(--sh)}
+body[data-busy] .btn{opacity:.6;pointer-events:none}
+#toast button{background:none;border:0;color:inherit;font:700 16px Figtree,sans-serif;text-decoration:underline;margin-left:12px;padding:10px;cursor:pointer}
+.logo{max-width:62vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

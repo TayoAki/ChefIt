@@ -1,0 +1,27 @@
+/** Reminders that depend on the date: deposits, balances, reviews, labels and tax rates. The key on each one stops repeats. */
+import { sql, change } from './db';
+import { see } from './booking';
+import { tellChef, tellClient, tellOwner } from './notify';
+import { calc, balanceDays, dates } from '../core/maths.js';
+import { risks } from '../core/safety.js';
+import { today, addD, gap, fd, m, plural } from '../core/util.js';
+
+export async function daily() {
+  const t = today();
+  const rows = await sql()`select b.id, b.chef_id, b.client_id, b.client_name, b.date, b.status, c.name as chef from bookings b join chefs c on c.id = b.chef_id where b.status in ('approved', 'booked') or (b.status = 'done' and b.date >= ${addD(t, -21)})`;
+  for (const b of rows) try {
+    await change(async tx => {
+      const r = (await see(tx, b.chef_id, b.id))((j: any) => { const c = calc(j); return { c, due: addD(j.date, -balanceDays(j)), labels: risks(j).may.filter((x: any) => x.state !== 'ok').length, last: dates(j).at(-1), next: dates(j).find((d: string) => d >= t), signed: j.signed?.at?.slice(0, 10) }; });
+      const path = '/bookings/' + b.id, mine = '/kitchen/jobs/' + b.id, left = r.c.due > .009 && !r.c.pend;
+      if (b.status === 'approved' && !r.c.pend && r.signed && r.signed < t && b.date >= t) await tellClient(tx, b, { key: 'dep1:' + b.id + r.signed, subject: 'Your deposit is still due', text: `${m(r.c.dep - r.c.paid)} holds ${fd(b.date)} with ${b.chef}.`, path });
+      if (b.status === 'booked' && left && r.due <= t) await tellClient(tx, b, { key: `bal:${b.id}:${r.due}`, subject: 'Your balance is due', text: `${m(r.c.due)} is due to ${b.chef} for ${fd(b.date)}.`, path });
+      if (b.status === 'done' && left) await tellClient(tx, b, { key: `bal2:${b.id}`, subject: 'There is a balance left', text: `${m(r.c.due)} is still due to ${b.chef}.`, path });
+      if (b.status === 'booked' && r.next && gap(r.next) <= 2 && r.labels) await tellChef(tx, b.chef_id, { key: `labels:${b.id}:${r.next}`, subject: `Read ${plural(r.labels, 'label')} for ${b.client_name}`, text: `${b.client_name} has an allergy, and ${plural(r.labels, 'label')} on the grocery list ${r.labels > 1 ? 'are' : 'is'} not checked yet.`, path: mine + '?tab=groceries' });
+      if (b.status === 'done' && r.last! < t) { const [had] = await tx`select 1 from reviews where booking_id = ${b.id}`; if (!had) await tellClient(tx, b, { key: 'review:' + b.id, subject: `How was dinner with ${b.chef}?`, text: `A short review helps other hosts find ${b.chef}.`, path, sms: false }); }
+    });
+  } catch (e: any) { console.error('Reminder', b.id, e.message); }
+  const [{ end }] = await sql()`select max(to_date) as end from tax_rates`;
+  if (gap(end) <= 21) await change(tx => tellOwner(tx, { key: 'tax:' + end + (gap(end) <= 7 ? ':now' : ''), subject: 'Sales tax rates run out soon', text: `The Georgia rates are confirmed through ${fd(end, { month: 'long', day: 'numeric', year: 'numeric' })}. Quotes for later dates wait until you add the next quarter.`, path: '/owner/rates' }));
+  await sql()`delete from usage where day < ${addD(t, -7)}`;
+  return rows.length;
+}

@@ -1,0 +1,48 @@
+/* Allergy checks, the permit guide, the day plan and the grocery list. */
+import { n, tm, addD, slug, list } from './util.js';
+import { scan, AISLES } from './facts.js';
+import { S, all, chef } from './state.js';
+import { isPrep, dates, minsOf, menuOf, recsOf, factor, pay } from './maths.js';
+export const detect = r => { const s = new Set(r.allergens || []); for (const i of r.ing || []) for (const a of scan(i).has) s.add(a); return [...s]; };
+export const allergyText = j => [...(j.allergies || []), ...String(j.other || '').split(/[,;]+/)].map(x => x.trim()).filter(Boolean);
+export const otherAl = j => String(j.other || '').toLowerCase().split(/[,;]+|\band\b/).map(s => s.trim()).filter(s => s.length > 2);
+export const lab = (j, k) => (j.labels || {})[k];
+/* clash: an ingredient that contains it, or a label the chef marked unsafe. may: packaged or commonly hiding it, so the label must be read. blind: no ingredients to check. */
+export function risks(j, mn = menuOf(j)) {
+  const o = { clash: [], may: [], blind: [] }, al = j.allergies || [], oth = otherAl(j); if (!mn || !(al.length + oth.length)) return o; const rs = recsOf(mn), seen = {};
+  const free = (txt, nm) => oth.filter(x => txt.toLowerCase().includes(x.replace(/s$/, ''))).map(a => ({ dish: nm, a }));
+  if (!rs.length) { for (const d of mn.dishes || []) { const c = [...al.filter(a => (d.allergens || []).includes(a)).map(a => ({ dish: d.name, a })), ...free(d.name, d.name)]; o.clash.push(...c); if (!c.length) o.blind.push(d.name); } return o; }
+  for (const r of rs) {
+    if (!(r.ing || []).length) { o.blind.push(r.name); continue; } const tag = al.filter(a => (r.allergens || []).includes(a));
+    for (const i of r.ing) { const s = scan(i), k = slug(i.n + '_' + i.u), l = lab(j, k); for (const a of al) if (s.has.includes(a) && l !== 'ok') o.clash.push({ dish: r.name, a, ing: i.n }); o.clash.push(...free(i.n, r.name).map(x => ({ ...x, ing: i.n })));
+      if (l === 'bad' && !al.some(a => s.has.includes(a))) o.clash.push({ dish: r.name, a: list([...al, ...oth]), ing: i.n, label: 1 });
+      const ai = (j.aiFlags || []).filter(f => slug(f.ing) === slug(i.n)), w = [...new Set([...al.filter(a => s.may.includes(a)), ...ai.map(f => f.a)])].filter(a => !s.has.includes(a));
+      if ((w.length || s.pack) && !al.some(a => s.has.includes(a)) && !seen[k]) { seen[k] = 1; o.may.push({ k, ing: i.n, dish: r.name, a: w, why: ai[0]?.why || (w.includes('tree nuts') && /coconut/i.test(i.n) ? 'Labels no longer count coconut as a tree nut. Ask the client.' : ''), state: l }); } }
+    for (const a of tag) if (!o.clash.some(c => c.dish === r.name && c.a === a) && !r.ing.some(i => scan(i).has.includes(a) && lab(j, slug(i.n + '_' + i.u)) === 'ok')) o.clash.push({ dish: r.name, a });
+  } return o;
+}
+export const clashes = (j, mn = menuOf(j)) => risks(j, mn).clash;
+/** One phrase per dish and allergen, naming the ingredients when they are not obvious. */
+export const clashTxt = c => {
+  const o = new Map(); for (const x of c) { const k = x.label ? `${x.ing} in ${x.dish} failed your label check` : `${x.dish} has ${x.a}`, s = o.get(k) || new Set(); if (!x.label && x.ing && !x.ing.toLowerCase().includes(x.a.replace(/s$/, ''))) s.add(x.ing); o.set(k, s); }
+  return list([...o].map(([k, s]) => k + (s.size ? ` (${[...s].join(', ')})` : '')));
+};
+export function permit(j) {
+  if (j.cook === 'away') return ['no', 'Permitted kitchen needed', 'You are cooking somewhere else and bringing the food. The kitchen you cook in needs a food service permit.'];
+  if (j.food === 'chef' && j.gear === 'chef') return ['no', 'Counts as catering', 'You supply the food and the cooking equipment. State guidance treats that as catering, which needs a permit with a base of operation.'];
+  if (j.food === 'host' && j.gear === 'host') return ['ok', 'Likely no food permit', 'The host supplies food and equipment for a private event. State guidance treats this as a personal chef.'];
+  return ['', 'Ask the county', 'One side supplies the food and the other the equipment. The state guidance does not settle this case.'];
+}
+export function blocks(j, date) {
+  const k = minsOf(j), t = tm(j.time), o = [], add = (w, d, s, len) => len > 0 && o.push({ w, d, s, e: s + len, j });
+  const arrive = isPrep(j) ? t : t - k.cook, dep = arrive - k.drive, end = arrive + k.cook + k.serve;
+  add('shop', addD(date, -1), 600, k.shop); add('prep', date, Math.max(0, dep - k.prep), k.prep); add('drive', date, dep, k.drive); add('cook', date, arrive, k.cook); add('serve', date, arrive + k.cook, k.serve); add('clean', date, end, k.clean); return o;
+}
+/* A date is taken once a client has approved it. The dates table holds one row per chef per day, so two clients can never share one. */
+export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };
+export function groceries(j) {
+  const rs = recsOf(menuOf(j)), o = {};
+  for (const r of rs) for (const i of r.ing) { const f = factor(j, r, rs.length), k = slug(i.n + '_' + i.u); o[k] ||= { k, n: i.n, u: i.u, a: AISLES.includes(i.a) ? i.a : 'Other', q: 0, c: 0, sc: scan(i) }; o[k].q += n(i.q) * f; o[k].c += n(i.c) * f; }
+  return Object.values(o).sort((a, b) => AISLES.indexOf(a.a) - AISLES.indexOf(b.a) || a.n.localeCompare(b.n));
+}
+export const qty = (q, u) => { const x = u === 'each' || u === 'can' || u === 'bunch' || u === 'ear' ? Math.ceil(q - .05) : Math.ceil(q * 4 - .05) / 4; const w = Math.floor(x), f = { .25: '¼', .5: '½', .75: '¾' }[x - w] || ''; return (w || !f ? w : '') + f + (u && u !== 'each' ? ' ' + u : ''); };
