@@ -61,7 +61,8 @@ Make a key at platform.claude.com, set a monthly spend limit there, and set `ANT
 
 - Have a Georgia attorney read the agreement (`src/core/words.js`), terms and privacy pages (`src/ui/account.js`).
 - Check with a CPA how sales tax applies to your services. The rates in the app run through March 31, 2027. The owner page asks for each new quarter; quotes for later dates wait until then.
-- Sign in with an `OWNER_EMAILS` address and open `/owner` to approve chefs. A kitchen is not public until you do.
+- Sign in with an `OWNER_EMAILS` address and open `/owner` to approve cooks. A kitchen is not public until you do.
+- The rules at `/start` and the home kitchen notice come from Georgia's pages as they were in December 2026. Read them again before you open, and once a year.
 - Turn on daily backups in Supabase, and try restoring one.
 
 ## If something goes wrong

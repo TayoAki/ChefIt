@@ -47,7 +47,7 @@ button.it,a.it{cursor:pointer}.it:last-child{border-bottom:0}.it>div{display:gri
 .jh{border:0;padding:0;align-items:start}.jh h1{font-size:clamp(23px,7vw,27px)}
 .ic{width:46px;height:46px;border-radius:50%;background:var(--peach);color:var(--act);display:grid;place-items:center}
 .av{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font:700 17px Gabarito,sans-serif;background:var(--act);color:var(--on)}a:has(>.av){text-decoration:none}.av.xl{width:84px;height:84px;font-size:30px;border:4px solid var(--bg)}
-.sum{display:grid}.sum div{display:flex;justify-content:space-between;gap:14px;padding:8px 0}.sum .t{font-weight:700;font-size:18px;border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
+.sum{display:grid}.sum div>:first-child{min-width:0}.sum small{white-space:normal}.sum div{display:flex;justify-content:space-between;gap:14px;padding:8px 0}.sum .t{font-weight:700;font-size:18px;border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
 /* rails and tiles */
 .rail{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x proximity;padding:4px 16px 12px;margin:-4px calc(50% - 50vw) -12px;scrollbar-width:none;scroll-padding-inline:16px}
 @media(min-width:1152px){.rail{margin-inline:-16px}}

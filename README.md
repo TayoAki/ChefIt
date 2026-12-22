@@ -1,6 +1,10 @@
 # Ladle
 
-Private chef bookings for Atlanta. Clients browse menus, ask for a date, approve a quote and pay. Chefs get requests, quotes with real profit, allergy checks, grocery lists, run sheets and receipts. Each chef has their own address.
+For anyone who sells food in Atlanta: private chefs, bakers, caterers, meal prep cooks, home food makers and cooking teachers.
+
+Clients browse, book a date or order items, approve the price and pay. Cooks get requests, prices with real profit, allergy checks, grocery lists, run sheets and receipts. Each one has their own page and address.
+
+There are five things to sell: dinner parties, meal prep, catering, cooking classes and food to order. Food to order has items with sizes and flavors, several orders a day, pickup or delivery, and days of notice. `/start` lists what Georgia asks for before someone can sell.
 
 To put it online, follow [SETUP.md](SETUP.md).
 
@@ -26,7 +30,7 @@ npm run seed
 npm run dev
 ```
 
-Open http://localhost:4321, or http://nia.localhost:4321 for one chef's own site. Sign in as `nia@example.com` (chef), `dana@example.com` (client) or your `OWNER_EMAILS` address. Codes arrive at http://127.0.0.1:54324.
+Open http://localhost:4321, or http://nia.localhost:4321 for one chef's own site. Sign in as `nia@example.com` (private chef), `ruby@example.com` (baker), `sam@example.com` (caterer and teacher), `dana@example.com` (client) or your `OWNER_EMAILS` address. Codes arrive at http://127.0.0.1:54324.
 
 ## Tests
 

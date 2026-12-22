@@ -1,7 +1,7 @@
 {
   "name": "ladle",
   "version": "1.0.0",
-  "description": "Private chef bookings",
+  "description": "Bookings and orders for cooking businesses",
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
