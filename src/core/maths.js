@@ -88,6 +88,15 @@ export const minsOf = j => { const c = chef(j.chefId)?.mins || {}, g = (k, d) =>
   if (isOrder(j)) return { shop: g('o_shop', 30), prep: 0, drive: j.how === 'delivery' ? g('o_drive', 30) : 0, cook: g('o_cook', 120), serve: g('o_serve', 20), clean: g('o_clean', 20) };
   return { shop: g('shop', 60), prep: isPrep(j) ? 0 : g('prep', 60), drive: g('drive', 40), cook: g('cook', 150), serve: isPrep(j) ? 0 : g('serve', 90), clean: g('clean', 45) }; };
 const driveHrs = j => minsOf(j).drive * 2 / 60;
+/** Minutes for each step of one visit, for this size of group. They add up to the hours used for its profit: serving and driving keep their time, paid kitchen hours count as prep, and the other steps stretch or shrink to fit. */
+export const stepsOf = j => {
+  const M = minsOf(j); if (isOrder(j)) return M;
+  const t = sized(j.chefId, j.service, visitOf(j), units(j)), all_ = n(j.hours) ? Math.max(30, n(j.hours) * 60 / dates(j).length - M.drive * 2) : t.m, usual = M.shop + M.prep + M.cook + M.clean;
+  // Serving keeps its time unless almost nothing is left, and shopping, setting up and cleaning always keep a part of theirs.
+  const serve = Math.min(M.serve, all_ * (usual ? Math.max(.8, M.serve / (M.serve + usual)) : 1)), rest = all_ - serve, others = usual - M.prep;
+  const kitchen = t.m && usual ? Math.min(rest * (1 - .25 * others / usual), t.w * all_ / t.m) : 0, prep = Math.max(kitchen, usual ? rest * M.prep / usual : 0), five = x => Math.round(x / 5) * 5, part = x => five(others ? (rest - prep) * x / others : 0);
+  return { shop: part(M.shop), prep: five(prep), drive: M.drive, cook: part(M.cook), serve: five(serve), clean: part(M.clean) };
+};
 /* An item's own minutes cover everything about making it. Until every item has them, an order takes at least the usual time from the profile. */
 const madeMins = j => { const M = minsOf(j), ms = lines(j).map(l => n(costOf(S.d.menus[l.id], l)?.m) * n(l.q)), sum = ms.reduce((a, b) => a + b, 0); return ms.length && ms.every(x => x > 0) ? sum : Math.max(sum, M.shop + M.cook + M.serve + M.clean); };
 /* A menu that has since become another kind of work says nothing about this booking. */

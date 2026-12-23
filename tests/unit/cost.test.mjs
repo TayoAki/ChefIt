@@ -1,6 +1,6 @@
 /* The cost calculator, checked against sums done by hand. */
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js';
+import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import { blocks } from '../../src/core/safety.js';
 const c = (n, q, u, pc, pq, pu) => useCost({ n, q, u, pc, pq, pu })?.c;
 test('the same kind of unit is a straight share of the package', () => {
   assert.equal(c('butter', 1.5, 'lb', 5, 1, 'lb'), 7.5); assert.equal(c('butter', 8, 'oz', 5, 1, 'lb'), 2.5); assert.equal(c('butter', 2, 'sticks', 5, 1, 'lb'), 2.5); assert.equal(c('milk', 1, 'cup', 4.8, 1, 'gallon'), .3);
@@ -81,4 +81,24 @@ test('hours follow the size of the group', () => {
   assert.equal(at(100, { ...own, e: 0 }).hrs, 11); assert.equal(at(80, { ...own, e: null }).hrs, 13.5); assert.equal(at(1, { ...own, e: 60 }).hrs, 3.5); // never under a quarter of the usual time
   assert.equal(at(40, null).hrs, 7); assert.equal(at(80, null).hrs, 8.5); assert.equal(at(100, own, { hours: 9 }).hrs, 9); assert.equal(at(100, own, { hours: 6 }).power, 30); // 5 hours without driving, two fifths in the paid kitchen
   for (const [a, b] of [['', null], [' ', null], ['ten', null], [null, null], [undefined, null], ['0', 0], [0, 0], ['½', .5], ['5 min', 5], ['.5', .5]]) assert.equal(minsEach(a), b, String(a));
+});
+
+test('the day plan follows the group and adds up to the hours used for profit', () => {
+  const mins = { shop: 60, prep: 60, drive: 30, cook: 120, serve: 60, clean: 60 }, ch = { c: { ...chefs.c, mins } };
+  const at = (o, cost, fn) => withState({ d: { chefs: ch, recipes: {}, menus: { m: { chefId: 'c', name: 'M', service: o.service || 'event', price: 30, recipeIds: [], cost } }, receipts: {}, jobs: {} } }, () => { const j = { id: 'j', chefId: 'c', menuId: 'm', service: 'event', guests: 40, date: '2027-03-05', time: '18:00', status: 'booked', payments: [], food: 'chef', ...o }; return fn(j, blocks(j, j.date), M.stepsOf(j)); });
+  at({}, null, (j, b, k) => { assert.deepEqual({ ...k }, mins); assert.deepEqual(b.map(x => [x.w, x.s, x.d]), [['shop', 600, '2027-03-04'], ['prep', 870, '2027-03-05'], ['drive', 930, '2027-03-05'], ['cook', 960, '2027-03-05'], ['serve', 1080, '2027-03-05'], ['clean', 1140, '2027-03-05']]); });
+  at({ guests: 80 }, null, (j, b, k) => { assert.ok(k.cook > 120 && k.serve === 60 && k.drive === 30); assert.ok(b.find(x => x.w === 'cook').s < 960); assert.equal(b.find(x => x.w === 'serve').s, 1080); });
+  for (const guests of [2, 20, 40, 100, 400, 3000]) for (const time of ['08:00', '12:30', '19:00']) for (const cost of [null, { g: 40, m: 600, w: 240, e: 6, sizes: [] }, { g: 40, m: 600, w: 0, e: null, sizes: [] }]) at({ guests, time }, cost, (j, b) => {
+    const work = b.filter(x => x.w !== 'drive').reduce((a, x) => a + x.e - x.s, 0), p = M.profit(j), T = JSON.stringify([guests, time, cost?.w, b.map(x => [x.w, x.d, x.s, x.e])]); assert.ok(Math.abs(work - (p.hrs * 60 - 60)) <= 15, T + ' ' + p.hrs * 60);
+    assert.ok(b.filter(x => ['drive', 'cook'].includes(x.w)).every(x => x.s >= 300), T); assert.ok(b.every(x => x.w === 'clean' || (x.s >= 300 && x.e > x.s)), T); // nothing starts in the night
+    const at_ = x => x.d + String(10000 + x.s), end = x => x.d + String(10000 + x.e); for (let i = 1; i < b.length; i++) assert.ok(at_(b[i]) >= end(b[i - 1]), 'overlap ' + T);
+  });
+  const len = (b, w) => b.filter(x => x.w === w).reduce((a, x) => a + x.e - x.s, 0), all_ = ['shop', 'prep', 'cook', 'serve', 'clean'];
+  at({}, { g: 40, m: 480, w: 420, sizes: [] }, (j, b) => { for (const w of all_) assert.ok(len(b, w) >= 10, w + JSON.stringify(b.map(x => [x.w, x.s, x.e]))); assert.equal(len(b, 'serve'), 60); assert.ok(len(b, 'prep') > 240); });
+  at({ hours: .5 }, null, (j, b) => assert.ok(all_.reduce((a, w) => a + len(b, w), 0) <= 35));
+  at({ guests: 300, time: '12:00' }, { g: 40, m: 600, w: 240, e: 6, sizes: [] }, (j, b) => { const by = {}; for (const x of b) by[x.d] = (by[x.d] || 0) + x.e - x.s; const early = Object.entries(by).filter(([d]) => d < j.date); assert.ok(early.length >= 1 && early.every(([, x]) => x <= 600), JSON.stringify(by)); assert.ok(b.some(x => x.part?.[1] > 1)); });
+  at({ service: 'prep', guests: 6, meals: 14, time: '19:00' }, null, (j, b) => { const x = b.find(y => y.w === 'clean'); assert.equal(x.d, '2027-03-06'); assert.ok(x.s < 300); });
+  { const was = ch.c.mins; ch.c.mins = { shop: 30, prep: 30, drive: 30, cook: 30, serve: 180, clean: 20 }; at({ service: 'class', guests: 8, time: '14:00' }, null, (j, b) => { assert.equal(len(b, 'serve'), 180); assert.equal(len(b, 'cook'), 30); }); at({ service: 'class', guests: 8 }, { g: 8, m: 240, w: 0, sizes: [] }, (j, b) => assert.equal(len(b, 'serve'), 180)); ch.c.mins = { shop: 0, prep: 0, drive: 40, cook: 0, serve: 90, clean: 0 }; at({}, null, (j, b) => assert.deepEqual(b.map(x => [x.w, x.e - x.s]), [['drive', 40], ['serve', 90]])); ch.c.mins = was; }
+  at({ hours: 9 }, null, (j, b, k) => assert.ok(Math.abs(k.shop + k.prep + k.cook + k.serve + k.clean - 480) <= 10)); // hours typed on the booking win
+  at({ service: 'prep', guests: 2, meals: 12, weeks: 2, time: '10:00' }, { g: 12, m: 240, w: 0, e: 5, sizes: [] }, (j, b, k) => { assert.equal(b.find(x => x.w === 'cook').s, 600); assert.equal(k.prep, 0); assert.ok(Math.abs(k.shop + k.cook + k.clean - 300) <= 5); });
 });

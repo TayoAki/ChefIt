@@ -2,7 +2,7 @@
 import { n, tm, addD, slug, list, gap, pd, today, now } from './util.js';
 import { scan, AISLES } from './facts.js';
 import { S, all, chef } from './state.js';
-import { isPrep, isOrder, lines, dates, minsOf, menuOf, recsOf, factor, pay } from './maths.js';
+import { isPrep, isOrder, lines, dates, stepsOf, menuOf, recsOf, factor, pay } from './maths.js';
 export const detect = r => { const s = new Set(r.allergens || []); for (const i of r.ing || []) for (const a of scan(i).has) s.add(a); return [...s]; };
 export const allergyText = j => [...(j.allergies || []), ...String(j.other || '').split(/[,;]+/)].map(x => x.trim()).filter(Boolean);
 export const otherAl = j => String(j.other || '').toLowerCase().split(/[,;]+|\band\b/).map(s => s.trim()).filter(s => s.length > 2);
@@ -56,14 +56,27 @@ export function permit(j) {
   if (j.food === 'host' && j.gear === 'host') return ['ok', 'Likely no food permit', 'The host supplies food and equipment for a private event. State guidance treats this as a personal chef.'];
   return ['', 'Ask the county', 'One side supplies the food and the other the equipment. The state guidance does not settle this case.'];
 }
+/** A step that starts after midnight belongs to the next day. */
+const late = o => o.map(b => b.s >= 1440 ? { ...b, d: addD(b.d, 1), s: b.s - 1440, e: b.e - 1440 } : b);
 export function blocks(j, date) {
-  const k = minsOf(j), t = tm(j.time), o = [], add = (w, d, s, len) => len > 0 && o.push({ w, d, s, e: s + len, j });
+  const k = stepsOf(j), t = tm(j.time), o = [], add = (w, d, s, len) => len > 0 && o.push({ w, d, s, e: s + len, j });
   if (isOrder(j)) {
     const go = t - k.drive, pack = go - k.serve, make = pack - k.cook, early = make < 420; add('shop', addD(date, -1), 600, k.shop);
     early ? add('cook', addD(date, -1), Math.min(780, 1380 - k.cook), k.cook) : add('cook', date, make, k.cook); add('serve', date, Math.max(0, pack), k.serve); add('drive', date, Math.max(0, go), k.drive); add('clean', early ? addD(date, -1) : date, early ? Math.min(780, 1380 - k.cook) + k.cook : t + k.drive, k.clean); return o;
   }
-  const arrive = isPrep(j) ? t : t - k.cook, dep = arrive - k.drive, end = arrive + k.cook + k.serve;
-  add('shop', addD(date, -1), 600, k.shop); add('prep', date, Math.max(0, dep - k.prep), k.prep); add('drive', date, dep, k.drive); add('cook', date, arrive, k.cook); add('serve', date, arrive + k.cook, k.serve); add('clean', date, end, k.clean); return o;
+  // Nobody leaves before 5 am: what does not fit on the day is prep for the days before, at most 10 hours a day.
+  const over = isPrep(j) ? 0 : Math.max(0, Math.min(k.cook, 300 - (t - k.cook - k.drive))), cook = k.cook - over, arrive = isPrep(j) ? t : t - cook, dep = arrive - k.drive, end = arrive + cook + k.serve;
+  const prep = k.prep + over, ahead = over > 0 || k.shop > 600 || (prep > 0 && dep - prep < 300);
+  if (ahead) {
+    // Shopping, then prep, from 10 am on as many days as they need.
+    let day = addD(date, -Math.ceil((k.shop + prep) / 600)), used = 0;
+    for (const [w, mins] of [['shop', k.shop], ['prep', prep]]) {
+      const from = o.length; for (let left = mins; left > 0;) { if (used >= 600) { day = addD(day, 1); used = 0; } const len = Math.min(left, 600 - used); add(w, day, 600 + used, len); used += len; left -= len; }
+      const cnt = o.length - from; if (cnt > 1) o.slice(from).forEach((x, i) => { x.part = [i + 1, cnt]; });
+    }
+    add('drive', date, dep, k.drive); add('cook', date, arrive, cook); add('serve', date, arrive + cook, k.serve); add('clean', date, end, k.clean); return late(o);
+  }
+  add('shop', addD(date, -1), 600, k.shop); add('prep', date, Math.max(0, dep - k.prep), k.prep); add('drive', date, dep, k.drive); add('cook', date, arrive, k.cook); add('serve', date, arrive + k.cook, k.serve); add('clean', date, end, k.clean); return late(o);
 }
 /* A date is taken once a client has approved it. The dates table holds one row per chef per day, so two clients can never share one. */
 export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && !isOrder(j) && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };
