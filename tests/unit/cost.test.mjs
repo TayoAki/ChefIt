@@ -1,6 +1,7 @@
 /* The cost calculator, checked against sums done by hand. */
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import { blocks, orderPlan, allBlocks, tripOf, tripList } from '../../src/core/safety.js';
+import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import { blocks, orderPlan, allBlocks, tripOf, tripList, groceries } from '../../src/core/safety.js'; import { setClock } from '../../src/core/util.js';
+const T0 = () => new Date('2026-12-22T17:00:00Z'); setClock(T0); // the dates below are all later than this
 const c = (n, q, u, pc, pq, pu) => useCost({ n, q, u, pc, pq, pu })?.c;
 test('the same kind of unit is a straight share of the package', () => {
   assert.equal(c('butter', 1.5, 'lb', 5, 1, 'lb'), 7.5); assert.equal(c('butter', 8, 'oz', 5, 1, 'lb'), 2.5); assert.equal(c('butter', 2, 'sticks', 5, 1, 'lb'), 2.5); assert.equal(c('milk', 1, 'cup', 4.8, 1, 'gallon'), .3);
@@ -142,4 +143,26 @@ test('on a shared list, one person\'s unsafe label never hides or ticks another\
   page([ann, { ...bob, labels: { [K]: 'ok' }, checks: { ['g_' + K]: true } }, cy], (html, y) => { assert.match(html, /data-ck="(b,c|c,b)\|g_chocolate_chips_cup"/); assert.equal(y.left, 1); assert.ok(!y.done); });
   page([ann, wes], (html, y) => { assert.ok(!/data-ck="[^"]*\|g_/.test(html)); assert.ok(!y.done); assert.match(html, /Not for Nw/); });
   page([bob, wes, cy], html => assert.match(html, /data-lab="b\|/));
+});
+test('dinners, catering and classes join the shared shopping trip', () => {
+  const ing = (n, q) => ({ n, q, u: 'lb', a: 'Dairy', c: 2 }), menu = service => ({ chefId: 'c', name: service, service, price: 60, recipeIds: ['r'] });
+  const run = (jobs, fn, blocked = []) => withState({ d: { chefs: { c: { ...chefs.c, blocked, mins: {} } }, receipts: {}, recipes: { r: { chefId: 'c', name: 'Cake', serves: 1, allergens: [], ing: [ing('unsalted butter', 1)] } }, menus: { order: menu('order'), dinner: menu('dinner'), event: menu('event'), class: menu('class'), prep: menu('prep') }, jobs: Object.fromEntries(jobs.map(j => [j.id, j])) } }, fn);
+  const o = (id, service, date, x = {}) => ({ id, chefId: 'c', service, status: 'booked', date, time: '18:00', guests: 6, meals: 2, weeks: 1, food: 'chef', client: { name: id }, payments: [], ...(service === 'order' ? { how: 'pickup', items: [{ id: 'order', q: 1, p: 60, x: 1 }] } : { menuId: service }), ...x });
+  const shops = js => allBlocks(js).filter(b => b.w === 'shop'), ids = j => tripOf(j).map(x => x.id).sort().join(''), at = (b, x) => Date.parse(b.d + 'T00:00Z') / 6e4 + b[x];
+  const all_ = [o('a', 'order', '2027-03-05'), o('b', 'dinner', '2027-03-05'), o('c', 'event', '2027-03-06', { guests: 20 }), o('d', 'class', '2027-03-06', { time: '10:30' })];
+  run(all_, () => { const s = shops(all_); assert.equal(s.length, 1); assert.equal(s[0].js.length, 4); assert.equal(s[0].d, '2027-03-04'); assert.equal(ids(all_[1]), 'abcd'); assert.equal(tripList(tripOf(all_[1])).length, 1); assert.ok(Math.abs(tripList(tripOf(all_[1]))[0].q - all_.reduce((a, j) => a + groceries(j)[0].q, 0)) < 1e-9);
+    const top = Math.max(...all_.map(j => M.stepsOf(j).shop)), sum = all_.reduce((a, j) => a + M.stepsOf(j).shop, 0); assert.ok(Math.abs(s[0].e - s[0].s - (top + (sum - top) / 4)) <= 3);
+    for (const j of all_) { const bs = blocks(j, j.date); assert.equal(bs.filter(b => b.w === 'shop').length, 1); assert.ok(bs.filter(b => b.w !== 'shop').every(b => at(b, 's') >= at(bs.find(x => x.w === 'shop'), 'e'))); assert.ok(bs.every(b => b.j.id === j.id)); } });
+  run([all_[0], o('e', 'dinner', '2027-03-07')], () => { assert.equal(ids(all_[0]), 'a'); }); // three days is too long for raw food
+  run([all_[1], o('h', 'dinner', '2027-03-05', { time: '12:00', food: 'host' }), o('p', 'prep', '2027-03-05', { time: '09:00' })], () => { assert.equal(ids(all_[1]), 'b'); assert.equal(ids(o('h', 'dinner', '2027-03-05', { food: 'host' })), ''); });
+  const solo = o('s', 'dinner', '2027-03-05'); run([solo], () => { assert.deepEqual(blocks(solo, solo.date).map(b => [b.w, b.d, b.s, b.e]).slice(0, 2), [['shop', '2027-03-04', 600, 660], ['prep', '2027-03-05', 830, 890]]); });
+  run([solo], () => { const b = blocks(solo, solo.date)[0]; assert.equal(b.d, '2027-03-03'); }, ['2027-03-04']);
+  run([{ ...solo, checks: { r_shop0: true } }, all_[0]], () => assert.equal(ids(all_[0]), 'a'));
+  const dn = (id, date, x) => o(id, 'dinner', date, x), day = j => blocks(j, j.date).find(b => b.w === 'shop').d;
+  const p = o('p', 'order', '2027-03-09', { time: '20:00' }), q = dn('q', '2027-03-10'); run([p, q], () => { assert.equal(day(p), '2027-03-04'); assert.equal(day(q), '2027-03-09'); assert.equal(ids(q), 'q'); }, ['2027-03-05', '2027-03-06', '2027-03-07', '2027-03-08']); // days off never make a dinner's food old
+  setClock(() => new Date('2027-03-05T15:00:00Z')); try {
+    const tonight = dn('t', '2027-03-05'), next = dn('n', '2027-03-06'), cake = o('k', 'order', '2027-03-07', { time: '10:00' }), old = dn('l', '2027-03-04'); run([tonight, next, cake, old], () => { assert.equal(day(tonight) < '2027-03-05', true); assert.equal(day(next), '2027-03-05'); assert.equal(ids(next), 'kn'); assert.ok(!ids(tonight).includes('n')); });
+  } finally { setClock(T0); }
+  let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n; const K = ['order', 'dinner', 'event', 'class'];
+  for (let t = 0; t < 150; t++) { const js = Array.from({ length: 1 + rnd(8) }, (_, i) => o('j' + i, K[rnd(4)], '2027-03-' + String(5 + rnd(12)).padStart(2, '0'), { time: String(9 + rnd(10)).padStart(2, '0') + ':00', guests: 2 + rnd(80) })); run(js, () => { const s = shops(js); for (const j of js) { const mine = s.filter(b => b.js.some(x => x.id === j.id)); assert.ok(mine.length, 'lost'); const rest = blocks(j, j.date).filter(b => b.w !== 'shop'); assert.ok(Math.max(...mine.map(b => at(b, 'e'))) <= Math.min(...rest.map(b => at(b, 's'))), 'shops too late ' + JSON.stringify([j, mine.map(b => [b.d, b.s, b.e]), rest.map(b => [b.w, b.d, b.s])])); if (mine[0].js.length > 1 && j.service !== 'order') assert.ok((Date.parse(rest[0].d) - Date.parse(mine.at(-1).d)) / 864e5 <= 2 || mine[0].js[0].id === j.id, 'food too old'); } }, Array.from({ length: rnd(5) }, () => '2027-03-' + String(3 + rnd(14)).padStart(2, '0'))); }
 });
