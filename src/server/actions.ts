@@ -509,8 +509,9 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
       const row: any = { name, descr: str(a.desc, 400), service, unit: order ? pick(a.unit, UNITS, 'each') : '', sizes: tx.json(sizes.map(({ k, m, ...z }: any) => z)), flavors, min_qty: order ? whole(a.minQty || 1, 1, 500, 'The smallest order') : 1, price_cents: price, recipe_ids: keep, img: str(a.img, 20).replace(/[^a-z]/g, ''), photo: photo(a.photo, id), hidden: a.hidden === true };
       if (a.id === 'new') { const [r] = await tx`insert into menus ${tx({ ...row, chef_id: id })} returning id`; a.id = r.id; } else plus((await tx`update menus set ${tx(row)} where id = ${isId(a.id) ? a.id : null} and chef_id = ${id} returning id`)[0]);
       await refreshMenus(tx, id, undefined, a.id);
-      if (order && a.cost) {
-        const k = { pack_cents: sizes.length ? 0 : money(a.cost.k, 'Packaging', 10000), mins: sizes.length ? 0 : r2(num(a.cost.m, 0, 6000, 'Minutes')), sizes: tx.json(sizes.map((z: any) => ({ n: z.n, k: z.k, m: z.m }))) };
+      if (a.cost) {
+        const time = (x: any, what: string) => (order ? r2(num(x, 0, 6000, 'Minutes')) : r2(num(n(x) / 60, 0, 100, what) * 60)), w = order ? 0 : time(a.cost.w, 'Hours in a kitchen you pay for'), m = sizes.length ? 0 : time(a.cost.m, 'Your hours'); if (m && w > m) throw new Oops('Time in a kitchen you pay for cannot be more than your own time.');
+        const k = { usual: order ? 0 : whole(a.cost.g, 0, 5000, 'The usual number'), other_cents: order ? 0 : money(a.cost.o, 'Rentals and other costs'), kitchen_mins: w, pack_cents: sizes.length ? 0 : money(a.cost.k, 'Packaging', 10000), mins: m, sizes: tx.json(sizes.map((z: any) => ({ n: z.n, k: z.k, m: z.m }))) };
         await tx`insert into menu_costs ${tx({ ...k, menu_id: a.id, chef_id: id } as any)} on conflict (menu_id) do update set ${tx(k as any)}`;
         await tx`update chef_private set target_cents = ${money(a.cost.pay, 'Your pay an hour', 10000)}, run_cents = ${money(a.cost.run, 'Running costs an hour', 10000)} where chef_id = ${id}`;
       }

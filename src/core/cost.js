@@ -37,5 +37,12 @@ const FEE = .029, FLAT = .3; // a card payment
 export function sizeUp({ p, food, k, m, pay, run, min }) {
   const h = n(m) / 60, flat = FLAT / (n(min) || 1), power = h * n(run), time = h * n(pay), fee = n(p) > 0 ? n(p) * FEE + flat : 0, out = n(food) + n(k) + power + fee, keep = n(p) - out;
   const need = (n(food) + n(k) + power + time + flat) / (1 - FEE), step = need < 10 ? 4 : 1;
-  return { food: n(food), pack: n(k), power, time, fee, out, full: out + time, keep, ph: h ? keep / h : 0, sug: h && n(pay) ? Math.ceil(need * step - 1e-9) / step : 0 };
+  return { food: n(food), pack: n(k), power, time, fee, out, full: out + time, keep, ph: h ? keep / h : 0, sug: h && n(pay) ? Math.max(0, Math.ceil(need * step - 1e-9)) / step || 0 : 0 };
+}
+/** One visit: a dinner, a prep day, an event or a class. p, food and k are for each guest, meal or person; the rest is for the whole visit.
+    g: how many, o: rentals and the like, m: minutes of work, drive: minutes both ways, w: minutes in a kitchen that costs run an hour, min: smallest bill, travel: the fee on top. */
+export function visitUp({ p, g, food, k, o, m, w, drive, pay, run, min, travel }) {
+  const c = Math.max(1, n(g)), h = (n(m) + n(drive)) / 60, foods = n(food) * c, pack = n(k) * c, power = n(w) / 60 * n(run), time = h * n(pay), dishes = Math.max(n(p) * c, n(min)), bill = n(p) > 0 ? dishes + n(travel) : 0, fee = bill ? bill * FEE + FLAT : 0;
+  const out = foods + pack + n(o) + power + fee, keep = bill - out, whole = Math.max(0, (foods + pack + n(o) + power + time + FLAT) / (1 - FEE) - n(travel)), need = whole / c, step = need < 10 ? 4 : 1;
+  return { g: c, h, min: n(min), food: foods, pack, other: n(o), power, time, fee, bill, minOk: n(pay) > 0 && n(min) > 0 && n(min) >= whole - 1e-9, minHit: n(p) > 0 && n(min) > n(p) * c, out, full: out + time, keep, ph: h ? keep / h : 0, sug: h && n(pay) ? Math.max(0, Math.ceil(need * step - 1e-9)) / step || 0 : 0 };
 }

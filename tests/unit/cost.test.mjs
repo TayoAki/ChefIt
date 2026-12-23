@@ -1,6 +1,6 @@
 /* The cost calculator, checked against sums done by hand. */
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { amt, sizeUp, useCost } from '../../src/core/cost.js'; import { withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js';
+import { amt, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js';
 const c = (n, q, u, pc, pq, pu) => useCost({ n, q, u, pc, pq, pu })?.c;
 test('the same kind of unit is a straight share of the package', () => {
   assert.equal(c('butter', 1.5, 'lb', 5, 1, 'lb'), 7.5); assert.equal(c('butter', 8, 'oz', 5, 1, 'lb'), 2.5); assert.equal(c('butter', 2, 'sticks', 5, 1, 'lb'), 2.5); assert.equal(c('milk', 1, 'cup', 4.8, 1, 'gallon'), .3);
@@ -47,3 +47,29 @@ test('names that only look alike are never given the wrong weight', () => {
   for (const [x, g] of [['salted butter', 226], ['Unsalted Butter, softened', 226], ['brown butter', 226], ['oat milk', 227], ['coconut milk', 227], ['chocolate milk', 227], ['milk chocolate chips', 170], ['peanut butter chips', 170], ['semi-sweet chocolate chips', 170], ['creamy peanut butter', 270], ['powdered buttermilk', 112], ['buttermilk powder', 112], ['nonfat dry milk', 112], ['light brown sugar', 213], ["confectioners' sugar", 113], ['granulated sugar', 198], ['sea salt', 288], ['honey graham cracker crumbs', 100], ['unsweetened cocoa powder', 84], ['King Arthur flour', 120], ['whole wheat flour', 113], ['warm water', 227], ['sweetened condensed milk', 312], ['heavy whipping cream', 227]]) assert.equal(cup(x), g, x);
 });
 test('a renamed size is only matched when there is no doubt', () => { const two = { ...cake, sizes: cake.sizes.map(z => ({ ...z, x: 1 })) }; run([['Old name', 1, 1, 90]], {}, j => assert.equal(M.profit(j).pack, 0), { cake: two }); });
+
+test('a visit adds up by hand, and the suggested price really pays the goal', () => {
+  const o = { g: 10, food: 12, k: 1, o: 50, m: 480, w: 120, drive: 60, pay: 40, run: 15, min: 0, travel: 25 }, x = visitUp({ ...o, p: 80 }); // 120 + 10 + 50 + 30 kitchen + 360 time, bill 825, fee 24.225
+  assert.equal(x.bill, 825); assert.equal(+x.full.toFixed(3), 594.225); assert.equal(+x.keep.toFixed(3), 590.775); assert.equal(x.h, 9); assert.equal(x.sug, 57);
+  assert.ok(visitUp({ ...o, p: 57 }).ph >= 40 && visitUp({ ...o, p: 56 }).ph < 40); const y = visitUp({ ...o, p: 20, min: 600 }); assert.equal(y.bill, 625); assert.ok(y.minHit); assert.equal(visitUp({ ...o, travel: 5000 }).sug, 0);
+});
+test('a menu and a real booking agree, for every kind of visit', () => {
+  const who = { c: { id: 'c', name: 'C', services: ['dinner'], target: 40, run: 15, mileCost: .7, mins: {}, from: 1, min: 0, travel: 25, rushFee: 0, rushHours: 0, depositPct: 40 } }, rs = { a: { chefId: 'c', serves: 4, ing: [{ n: 'x', c: 40 }], allergens: [] }, b: { chefId: 'c', serves: 2, ing: [{ n: 'y', c: 6 }], allergens: [] } };
+  for (const [service, g, size] of [['dinner', 6, { guests: 6 }], ['event', 40, { guests: 40 }], ['class', 8, { guests: 8 }], ['prep', 12, { guests: 2, meals: 6 }]]) for (const m of [0, 500]) for (const weeks of service === 'prep' ? [1, 3] : [1]) {
+    const mn = { chefId: 'c', name: 'M', service, price: 60, recipeIds: ['a', 'b'], cost: { k: 1.5, g, o: 30, m, w: 90, sizes: [] } }, j = { id: 'j', chefId: 'c', menuId: 'm', service, meals: 1, ...size, weeks, date: '2027-03-05', createdAt: '2027-01-01T10:00', status: 'booked', area: 'atlF', food: 'chef', payments: [], miles: 0 };
+    withState({ d: { chefs: who, recipes: rs, menus: { m: mn }, receipts: {}, jobs: {} } }, () => { const x = M.visitCost(mn), p = M.profit(j); assert.ok(Math.abs(p.net - (x.keep + x.fee) * weeks) < .011, `${service} ${m} ${weeks} ${p.net} ${x.keep + x.fee}`); assert.ok(Math.abs(p.hrs - x.h * weeks) < .011, `${service} ${p.hrs} ${x.h}`); assert.equal(p.other, 30 * weeks); assert.equal(p.power, 22.5 * weeks); });
+  }
+});
+test('receipts take over from a visit’s estimates once it is done', () => {
+  const mn = { chefId: 'c', name: 'M', service: 'event', price: 60, recipeIds: [], cost: { k: 1, g: 10, o: 100, m: 60, w: 0, sizes: [] } }, r = (cat, amt) => ({ cat, parts: [{ jobId: 'j', amt }] }), j = { id: 'j', chefId: 'c', menuId: 'm', service: 'event', guests: 10, date: '2027-03-05', status: 'done', payments: [], food: 'chef' };
+  const go = (receipts, o = {}) => withState({ d: { chefs, recipes, menus: { m: mn }, receipts, jobs: {} } }, () => M.profit({ ...j, ...o }));
+  let p = go({}); assert.equal(p.other, 100); assert.equal(p.pack, 10); p = go({ a: r('Other', 80), b: r('Supplies', 7), c: r('Helper pay', 60), d: r('Parking and gas', 5) }); assert.equal(p.other, 145); assert.equal(p.pack, 7); assert.equal(go({}, { food: 'host' }).food, 0);
+});
+
+test('a menu that changed kind does not touch old bookings', () => {
+  const visit = { ...cake, service: 'event', sizes: [], cost: { k: 1.5, m: 600, o: 150, w: 240, g: 10, sizes: [] } }, items = [['', 3, 1, 60]];
+  run(items, {}, j => { const p = M.profit(j); assert.equal(p.hrs, 3.17); assert.equal(p.pack, 0); assert.equal(p.other, 0); }, { cake: visit });
+  const one = { chefId: 'c', name: 'M', service: 'order', price: 60, recipeIds: [], sizes: [], cost: { k: 2, m: 30, sizes: [] } }, j = { id: 'j', chefId: 'c', menuId: 'm', service: 'dinner', guests: 6, date: '2027-03-05', status: 'booked', payments: [], food: 'chef' };
+  withState({ d: { chefs, recipes, menus: { m: one }, receipts: {}, jobs: {} } }, () => { const a = M.profit(j); S.d.menus.m = { ...one, cost: undefined }; const b = M.profit(j); assert.equal(a.net, b.net); assert.equal(a.hrs, b.hrs); });
+});
+test('a minimum that already pays the goal is said, not a price rise', () => { const o = { g: 4, food: 5, m: 480, drive: 80, pay: 35, min: 600, travel: 25 }; assert.ok(visitUp({ ...o, p: 40 }).minOk); assert.ok(!visitUp({ ...o, p: 40, pay: 90 }).minOk); assert.ok(!visitUp({ ...o, p: 40, min: 0 }).minOk); });
