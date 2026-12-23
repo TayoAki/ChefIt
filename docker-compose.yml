@@ -2,10 +2,10 @@
 name: ladle
 services:
   db:
-    image: ghcr.io/railwayapp-templates/postgres-ssl:17 # the same one Railway runs
+    image: ghcr.io/railwayapp-templates/postgres-ssl:18 # the same one Railway runs
     environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: railway, PGDATA: /var/lib/postgresql/data/pgdata }
     ports: ['127.0.0.1:54322:5432']
-    volumes: ['db:/var/lib/postgresql/data']
+    volumes: ['db18:/var/lib/postgresql/data']
     healthcheck: { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres'], interval: 1s, retries: 60 }
   mail:
     image: axllent/mailpit
@@ -17,4 +17,4 @@ services:
     tmpfs: ['/tmp']
     entrypoint: ['/bin/sh', '-c', 'mkdir -p /data/photos && exec versitygw "$$@"', '--']
     volumes: ['photos:/data']
-volumes: { db: {}, photos: {} }
+volumes: { db18: {}, photos: {} }

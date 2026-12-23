@@ -4,7 +4,7 @@ The code is done. These steps need your accounts, so only you can do them. Do th
 
 ## 1. The site, database and photos (Railway)
 
-1. Make a project at railway.com. Put everything below in the same region, near your customers: US East for Atlanta.
+1. Make a project at railway.com. Put the site, database and bucket in the same region, near your customers: US East for Atlanta. Railway may start in another one, so check each under Settings before there is any data.
 2. Press Create and add a **PostgreSQL** database. Keep the name `Postgres`.
 3. Press Create and add a **Bucket**. Name it `photos`.
 4. Press Create, choose **GitHub Repo** and pick this repository. Under Settings, pick the branch to run.
