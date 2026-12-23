@@ -88,9 +88,17 @@ export const minsOf = j => { const c = chef(j.chefId)?.mins || {}, g = (k, d) =>
   if (isOrder(j)) return { shop: g('o_shop', 30), prep: 0, drive: j.how === 'delivery' ? g('o_drive', 30) : 0, cook: g('o_cook', 120), serve: g('o_serve', 20), clean: g('o_clean', 20) };
   return { shop: g('shop', 60), prep: isPrep(j) ? 0 : g('prep', 60), drive: g('drive', 40), cook: g('cook', 150), serve: isPrep(j) ? 0 : g('serve', 90), clean: g('clean', 45) }; };
 const driveHrs = j => minsOf(j).drive * 2 / 60;
+/** The same for an order, from the minutes on its items or the hours typed on it. Shopping and cleaning up never take more than twice their usual time. */
+const orderSteps = (j, M) => {
+  const all_ = n(j.hours) ? Math.max(15, n(j.hours) * 60 - M.drive * 2) : madeMins(j), usual = M.shop + M.cook + M.serve + M.clean; if (all_ === usual) return M;
+  const part = x => x && usual ? Math.max(5, Math.round(all_ * x / usual / 5) * 5) : 0, shop = Math.min(part(M.shop), M.shop * 2), serve = part(M.serve), clean = Math.min(part(M.clean), M.clean * 2);
+  return { ...M, shop, serve, clean, cook: Math.max(M.cook ? 5 : 0, Math.round((all_ - shop - serve - clean) / 5) * 5) };
+};
+/** How long the slowest item in an order bakes, cools or sets before it can be packed. */
+export const waitOf = j => Math.ceil(Math.max(0, ...lines(j).map(l => n(S.d.menus[l.id]?.cost?.t))));
 /** Minutes for each step of one visit, for this size of group. They add up to the hours used for its profit: serving and driving keep their time, paid kitchen hours count as prep, and the other steps stretch or shrink to fit. */
 export const stepsOf = j => {
-  const M = minsOf(j); if (isOrder(j)) return M;
+  const M = minsOf(j); if (isOrder(j)) return orderSteps(j, M);
   const t = sized(j.chefId, j.service, visitOf(j), units(j)), all_ = n(j.hours) ? Math.max(30, n(j.hours) * 60 / dates(j).length - M.drive * 2) : t.m, usual = M.shop + M.prep + M.cook + M.clean;
   // Serving keeps its time unless almost nothing is left, and shopping, setting up and cleaning always keep a part of theirs.
   const serve = Math.min(M.serve, all_ * (usual ? Math.max(.8, M.serve / (M.serve + usual)) : 1)), rest = all_ - serve, others = usual - M.prep;
