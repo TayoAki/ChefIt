@@ -8,7 +8,8 @@ import { go } from '../core/routes.js';
 import { get, v, clearF, picked, safeUrl, ico, sums } from '../ui/draw.js';
 import { labelText } from '../core/words.js';
 import { cartQ, howOf } from '../ui/client.js';
-import { qForm, qPrev, qRisk, qRows, qTot } from '../ui/chef.js';
+import { amt, useCost } from '../core/cost.js';
+import { calcOut, recSum, rowOut, qForm, qPrev, qRisk, qRows, qTot } from '../ui/chef.js';
 import { bubbles, T } from '../ui/messages.js';
 import { draw, drawSheet as sheetHtml, prepare, readCart } from '../ui/render.js';
 import { act, post, reload, here, sendPhoto, draftMenu } from './api.js';
@@ -106,7 +107,7 @@ const A = {
   addcus: () => { const t = get('b_cus').trim(); if (!t) return toast('Say what you would like made'); (S.f.b_cart ||= []).push({ id: '', s: '', f: '', t, q: 1 }); S.f.b_cus = ''; S.err = ''; saveCart(); saveBook(); render(); toast('Added to your order'); },
   oneup: i => { S.f.b_cart[+i].q = Math.min(500, S.f.b_cart[+i].q + 1); saveCart(); saveBook(); render(); },
   less: i => { const l = S.f.b_cart[+i], lo = n(S.d.menus[l.id]?.minQty) || 1; l.q > lo ? l.q-- : S.f.b_cart.splice(+i, 1); saveCart(); saveBook(); render(); },
-  zadd: () => { (S.f.mn_z ||= []).push({ n: '', p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|mn_z"]')].at(-1)?.focus(); }, zdel: i => { S.f.mn_z.splice(+i, 1); render(); },
+  zadd: () => { const a = S.f.mn_z ||= [], k = S.d.menus[id]?.cost, one = !a.length; a.push({ n: '', p: one ? get('mn_p') : '', x: 1, k: one ? v('mn_k', k?.k || '') : '', m: one ? v('mn_m', k?.m || '') : '' }); render(); [...document.querySelectorAll('[data-row$="|n|mn_z"]')].at(-1)?.focus(); }, zdel: i => { const [z] = S.f.mn_z.splice(+i, 1); if (!S.f.mn_z.length) Object.assign(S.f, { mn_p: z.p, mn_k: z.k, mn_m: z.m }); render(); },
   qdel: i => { qItems().splice(+i, 1); render(); }, qcus: () => { qItems().push({ id: '', n: '', u: '', s: '', f: '', t: '', q: 1, p: '', x: 1 }); render(); [...document.querySelectorAll('[data-row$="|n|q_items"]')].at(-1)?.focus(); },
   copylabel: i => { const l = lines(job(id))[i], x = S.d.menus[l.id], rs = (x.recipeIds || []).map(r => S.d.recipes[r]).filter(Boolean); copy(labelText(x, rs, [...new Set([...rs.flatMap(r => detect(r)), ...scan({ n: lineTxt(l) }).has])], me(), l), 'Label text copied'); },
   inc: (k, d, lo) => { const e = document.getElementById(k); if (/^i_/.test(k)) { S.f[k] = String(Math.min(500, Math.max(n(lo), n(e.value) + n(d)))); $('#sheet')._h = ''; return showSheet(); } e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
@@ -137,11 +138,12 @@ const A = {
   paylink: () => { const u = get('jl').trim(); if (u && !safeUrl(u)) return toast('Paste a full https:// link'); run('paylink', { id, link: u }, () => clearF('jl')); },
   split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), use = on.length > 1 ? on : js.filter(j => ['booked', 'approved'].includes(j.status)), sum = use.reduce((a, j) => a + units(j), 0) || 1; if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * units(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
   delrec: k => run('bin', { what: 'receipts', id: k }), delmenu: k => run('bin', { what: 'menus', id: k }), delrcp: k => run('bin', { what: 'recipes', id: k }),
+  useprice1: (i, p) => { if (i === 'x') S.f.mn_p = p; else S.f.mn_z[+i].p = p; render(); toast('Price changed. Save the item to keep it.'); },
   rowadd: () => { S.f.r_rows.push({ q: '', u: '', n: '', a: 'Produce', c: '' }); render(); [...document.querySelectorAll('.ingr .n')].at(-1).focus(); }, rowdel: k => { S.f.r_rows.splice(+k, 1); render(); },
   hide: on => run('hide', { on: !!on }), connect: () => run('connect', {}), openchef: (k, on) => run('openchef', { id: k, on: !!on }), domain: k => run('domain', { id: k, slug: get('o_s_' + k), domain: get('o_d_' + k) }, () => clearF('o_')),
   saverates: () => run('saverates', { from: get('t_from'), to: get('t_to'), rates: Object.fromEntries(Object.keys(TAX).map(k => [k, n(get('t_r_' + k))])) }, () => clearF('t_')), droprates: () => run('droprates', {}, () => clearF('t_')),
   aistop: () => stop?.abort(), aisave: () => { const x = S.ai[id].res; run('aisave', { menu: x, price: n(get('a_price')), jobId: job(id) ? id : '' }); },
-  csv: () => copy([['Date', 'Client', 'Charged before tax', 'Sales tax', 'Tips', 'Groceries', 'Other costs', 'Miles', 'Profit', 'Profit a meal'], ...myJobs().filter(j => j.status === 'done').map(j => { const p = profit(j); return [j.date, '"' + String(j.client.name).replace(/^[=+\-@\t]/, "'$&").replace(/"/g, '""') + '"', p.c.sub, p.c.tax, p.c.tip, r2(p.food), r2(p.other), p.miles, p.net, r2(p.per)]; })].map(r => r.join(',')).join('\n'), 'Copied. Paste it into a spreadsheet.'),
+  csv: () => copy([['Date', 'Client', 'Charged before tax', 'Sales tax', 'Tips', 'Groceries', 'Other costs', 'Miles', 'Profit', 'Profit a meal'], ...myJobs().filter(j => j.status === 'done').map(j => { const p = profit(j); return [j.date, '"' + String(j.client.name).replace(/^[=+\-@\t]/, "'$&").replace(/"/g, '""') + '"', p.c.sub, p.c.tax, p.c.tip, r2(p.food), r2(p.other + p.pack + p.power), p.miles, p.net, r2(p.per)]; })].map(r => r.join(',')).join('\n'), 'Copied. Paste it into a spreadsheet.'),
 };
 async function pickPhoto(k, f) { S.ph[k] = { busy: 1 }; render(); try { const x = await sendPhoto(f, k === 'rc_p'); S.f[k] = x.id; S.ph[k] = { url: x.url }; } catch (e) { S.ph[k] = { err: e.message }; } render(); }
 
@@ -153,11 +155,11 @@ const SUB = {
   phonecode: () => run('phonecode', { code: get('pc_code') }, () => clearF('pc_')),
   msg: async (_, side) => { const t = get('msg').trim(); if (!t || busyNow) return; const say = S.f.say || ''; await run('msg', { id, side, text: t, way: side === 'chef' && say === 'way', rebook: side === 'chef' && (say === 'rebook' || /hold a date/.test(t)) }, () => { S.f.msg = ''; S.f.say = ''; $('#msg').value = ''; $('#bar')._h = ''; tabUrl(''); }); $('#msg')?.focus(); scrollTo(0, document.body.scrollHeight); },
   receipt: () => { if (S.ph.rc_p?.busy) return fail('Wait for the photo to finish.'); run('receipt', { store: get('rc_s'), total: n(get('rc_t')), cat: get('rc_c'), date: get('rc_d') || today(), photo: v('rc_p'), jobId: id, parts: [...document.querySelectorAll('[id^=rs_]')].map(e => ({ jobId: e.id.slice(3), amt: r2(n(e.value)) })).filter(p => p.amt > 0) }); },
-  menu: () => { if (S.ph.mn_ph?.busy) return fail('Wait for the photo to finish.'); const old = S.d.menus[id] || {}, o = get('mn_s') === 'order'; run('menu', { id, ...(o ? { unit: get('mn_u'), minQty: n(get('mn_q')) || 1, flavors: get('mn_f').split(',').map(x => x.trim()).filter(Boolean), sizes: (S.f.mn_z || []).filter(z => String(z.n).trim() || n(z.p)).map(z => ({ n: String(z.n).trim() || 'Regular', p: n(z.p), x: n(z.x) || 1 })) } : {}), name: get('mn_n'), service: get('mn_s'), price: n(get('mn_p', 0)), desc: get('mn_d'), hidden: get('mn_hid', false) === true, recipeIds: all('recipes', r => r.chefId === me().id).filter(r => get('mr_' + r.id, false) === true).map(r => r.id), img: v('mn_img', old.img || (old.name ? '' : 'table')), photo: v('mn_ph', old.photo || '') }); },
-  recipe: () => run('recipe', { id, name: get('r_n'), course: get('r_c'), serves: n(get('r_s')), allergens: picked('r_al', AL), steps: get('r_st'), ing: S.f.r_rows.filter(i => String(i.n).trim()).map(i => ({ q: n(i.q), u: i.u, n: i.n, a: i.a, c: n(i.c) })) }),
+  menu: () => { if (S.ph.mn_ph?.busy) return fail('Wait for the photo to finish.'); const old = S.d.menus[id] || {}, o = get('mn_s') === 'order'; run('menu', { id, ...(o ? { unit: get('mn_u'), minQty: n(get('mn_q')) || 1, flavors: get('mn_f').split(',').map(x => x.trim()).filter(Boolean), sizes: (S.f.mn_z || []).filter(z => String(z.n).trim() || n(z.p)).map(z => ({ n: String(z.n).trim() || 'Regular', p: n(z.p), x: amt(z.x) || 1, k: n(z.k), m: n(z.m) })), cost: { k: n(get('mn_k', 0)), m: n(get('mn_m', 0)), pay: n(get('mn_pay', 0)), run: n(get('mn_run', 0)) } } : {}), name: get('mn_n'), service: get('mn_s'), price: n(get('mn_p', 0)), desc: get('mn_d'), hidden: get('mn_hid', false) === true, recipeIds: all('recipes', r => r.chefId === me().id).filter(r => get('mr_' + r.id, false) === true).map(r => r.id), img: v('mn_img', old.img || (old.name ? '' : 'table')), photo: v('mn_ph', old.photo || '') }); },
+  recipe: () => run('recipe', { id, name: get('r_n'), course: get('r_c'), serves: n(get('r_s')), allergens: picked('r_al', AL), steps: get('r_st'), ing: S.f.r_rows.filter(i => String(i.n).trim()).map(i => ({ q: amt(i.q), u: i.u, n: i.n, a: i.a, c: n(i.c), pc: amt(i.pc), pq: amt(i.pq), pu: i.pu || '' })) }),
   chef: k => {
     if (S.ph.c_ph?.busy) return fail('Wait for the photo to finish.'); const p = 'c_' + k + '_', x = Object.fromEntries(['name', 'tag', 'areas', 'bio', 'pay', 'phone'].map(y => [y, get(p + y)])), old = me() || {};
-    for (const y of ['from', 'min', 'prepFrom', 'prepMin', 'travel', 'rushFee', 'rushHours', 'target', 'mileCost', 'depositPct', 'balanceDays', 'cancelDays', 'eventFrom', 'eventMin', 'classFrom', 'classMin', 'orderMin', 'delivery', 'leadDays', 'ordersADay']) if (document.getElementById(p + y)) x[y] = n(get(p + y)); else if (old[y] !== undefined) x[y] = old[y];
+    for (const y of ['from', 'min', 'prepFrom', 'prepMin', 'travel', 'rushFee', 'rushHours', 'target', 'run', 'mileCost', 'depositPct', 'balanceDays', 'cancelDays', 'eventFrom', 'eventMin', 'classFrom', 'classMin', 'orderMin', 'delivery', 'leadDays', 'ordersADay']) if (document.getElementById(p + y)) x[y] = n(get(p + y)); else if (old[y] !== undefined) x[y] = old[y];
     for (const y of ['trade', 'kitchen', 'homeId', 'homePhone', 'pickupAt', 'area', 'openFrom', 'openTo']) x[y] = document.getElementById(p + y) ? get(p + y) : v(p + y, old[y] ?? (y === 'trade' ? 'chef' : '')); for (const y of ['pickup', 'delivers', 'instant']) x[y] = get(p + y, old[y] ?? y !== 'delivers') === true; x.openDays = document.getElementById(p + 'od_0') ? [0, 1, 2, 3, 4, 5, 6].filter(y => get(p + 'od_' + y, false) === true) : old.openDays;
     run('chef', { ...x, services: KINDS.filter(y => get(p + 'sv_' + y, false) === true), cuisines: picked(p + 'cu', CUIS), color: v(p + 'color', old.color || 'beet'), smsOk: get(p + 'sms', false) === true, payLink: document.getElementById(p + 'payLink') ? get(p + 'payLink') : old.payLink || '', blocked: get(p + 'blocked').split(/[,\s]+/).filter(Boolean), mins: Object.fromEntries([...Object.keys(RUNN), 'o_shop', 'o_cook', 'o_serve', 'o_drive', 'o_clean'].map(y => [y, document.getElementById(p + 'mn_' + y) ? n(get(p + 'mn_' + y)) : old.mins?.[y]]).filter(y => y[1] !== undefined)), photo: v('c_ph', old.photo || '') });
   },
@@ -178,6 +180,12 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => { if (!e.target.dataset.s) return; e.preventDefault(); const s = e.target.dataset.s, i = s.indexOf(':'), k = i < 0 ? s : s.slice(0, i); SUB[k]?.(...(k === 'code' ? [s.slice(i + 1)] : s.split(':').slice(1))); });
 document.addEventListener('input', e => {
   const t = e.target; if (t.dataset.row) { const [k, f, w] = t.dataset.row.split('|'); (w === 'q_items' ? qItems() : S.f[w || 'r_rows'])[k][f] = t.value; } else if (t.dataset.g) S.f[t.dataset.g] = t.value; else if (t.id && t.type !== 'file') S.f[t.id] = t.type === 'checkbox' ? t.checked : t.value;
+  if ($('#calc')) { document.querySelectorAll('[data-calc]').forEach(e => { const i = e.dataset.calc; e.innerHTML = calcOut(id, i === 'x' ? i : +i); }); document.querySelectorAll('[data-calcn]').forEach(e => { e.textContent = S.f.mn_z[e.dataset.calcn].n || 'New size'; }); }
+  if ($('#rcf') && (t.dataset.row || t.id === 'r_s')) {
+    const k = t.dataset.row?.split('|')[0], i = S.f.r_rows[k];
+    if (i) { $(`[data-rc="${k}"]`).innerHTML = rowOut(i); const c = $(`[data-row="${k}|c"]`), u = useCost(i)?.c; if (c !== t) { c.readOnly = u != null; c.value = u ?? i.c; } }
+    $('#rsum').innerHTML = recSum(S.d.recipes[id]); $('#bar')._h = '';
+  }
   if ($('#isum') && /^i_q$/.test(t.id)) { const x = S.d.menus[S.sheet?.[1]]; if (x) { const l = line(x, { s: v('i_s'), q: v('i_q', x.minQty) }); $('#isum').textContent = m(l.p * l.q); } }
   if ($('#qprev') && (t.id?.startsWith('q_') || t.dataset.row?.endsWith('q_items'))) { const j = wip(job(id)); $('#qprev').innerHTML = qPrev(j); $('#qsum').innerHTML = sums(j, qForm(j)); $('#qtot').innerHTML = qTot(j); if ($('#qrisk') && /\|[nt]\|q_items$/.test(t.dataset.row || '')) $('#qrisk').innerHTML = qRisk(job(id)); }
   if (t.id === 'j_q') render(); saveBook();
@@ -186,6 +194,10 @@ document.addEventListener('change', e => {
   const t = e.target;
   if (t.type === 'file') { if (t.files?.[0]) pickPhoto(t.id, t.files[0]); return; }
   if (t.dataset.lab && t.checked) { t.checked = false; return A.sheet('label', t.dataset.lab); }
+  if ($('#rcf') && t.dataset.row?.endsWith('|n')) { // a price already given in another recipe saves typing it again
+    const i = S.f.r_rows[t.dataset.row.split('|')[0]], s = i.n.trim().toLowerCase(), y = s && !n(i.pc) && !n(i.c) && all('recipes', r => r.chefId === me()?.id).flatMap(r => r.ing).findLast(x => n(x.pc) && x.n.toLowerCase() === s);
+    if (y) { Object.assign(i, { pc: y.pc, pq: y.pq, pu: y.pu }); for (const f of ['pc', 'pq', 'pu']) $(`[data-row="${t.dataset.row.split('|')[0]}|${f}"]`).value = y[f] ?? ''; $(`[data-row="${t.dataset.row.split('|')[0]}|pc"]`).dispatchEvent(new Event('input', { bubbles: true })); }
+  }
   if (t.dataset.ck) { const k = t.dataset.ck.split('|')[1]; (S.d.jobs[id].checks ||= {})[k] = t.checked; quiet('check', { id, k, on: t.checked }); return render(); }
   if (t.dataset.visit) return quiet('visit', { id, date: t.dataset.visit.split('|')[1], on: t.checked });
   if (t.id === 'q_food') return run('saveq', quoteArgs(), () => clearF('q_'));

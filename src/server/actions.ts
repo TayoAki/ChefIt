@@ -8,6 +8,7 @@ import { lock, see, say, hold, free, step, settle, landed, giveBack, refundDue, 
 import { tellChef, tellClient, tellOwner, e164, askPhone, provePhone, unproved, flushSoon } from './notify';
 import { checkout, closeSessions, connect, sendRefunds } from './stripe';
 import { checkLabels, readMenu } from './ai';
+import { amt, useCost } from '../core/cost.js';
 import { withState, chef } from '../core/state.js';
 import { calc, dates, freeze, wip, menuOf, recsOf, quote, thaw, groEst, units, line, lines, isOrder, NOTE } from '../core/maths.js';
 import { risks, riskKeys, passed, detect } from '../core/safety.js';
@@ -500,14 +501,19 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
   async menu(c, a) {
     const id = cook(c), name = str(a.name, 80); if (!name) throw new Oops('Give it a name.'); const service = pick(a.service, KINDS, 'dinner'), order = service === 'order';
-    const sizes = order ? (Array.isArray(a.sizes) ? a.sizes.slice(0, 12) : []).map((z: any) => ({ n: str(z?.n, 60), p: money(z?.p, 'A size price', 20000), x: num(z?.x, 0, 100, 'The recipe amount') || 1 })).filter((z: any) => z.n) : []; if (sizes.some((z: any) => !z.p)) throw new Oops('Set a price for every size.');
+    const sizes = order ? (Array.isArray(a.sizes) ? a.sizes.slice(0, 12) : []).map((z: any) => ({ n: str(z?.n, 60), p: money(z?.p, 'A size price', 20000), x: num(z?.x, 0, 100, 'The recipe amount') || 1, k: money(z?.k, 'Packaging', 10000), m: r2(num(z?.m, 0, 6000, 'Minutes')) })).filter((z: any) => z.n) : []; if (sizes.some((z: any) => !z.p)) throw new Oops('Set a price for every size.');
     const price = sizes.length ? Math.min(...sizes.map((z: any) => z.p)) : money(a.price, 'The price', 20000); if (!price) throw new Oops('Set a price.');
     const flavors = order ? [...new Set((Array.isArray(a.flavors) ? a.flavors : []).map((f: any) => str(f, 60)).filter(Boolean))].slice(0, 30) as string[] : [];
     await change(async tx => {
       const ids = (Array.isArray(a.recipeIds) ? a.recipeIds : []).filter(isId).slice(0, 30), own = ids.length ? await tx`select id from recipes where chef_id = ${id} and deleted_at is null and id in ${tx(ids)}` : [], keep = ids.filter((x: string) => own.some(o => o.id === x));
-      const row: any = { name, descr: str(a.desc, 400), service, unit: order ? pick(a.unit, UNITS, 'each') : '', sizes: tx.json(sizes), flavors, min_qty: order ? whole(a.minQty || 1, 1, 500, 'The smallest order') : 1, price_cents: price, recipe_ids: keep, img: str(a.img, 20).replace(/[^a-z]/g, ''), photo: photo(a.photo, id), hidden: a.hidden === true };
+      const row: any = { name, descr: str(a.desc, 400), service, unit: order ? pick(a.unit, UNITS, 'each') : '', sizes: tx.json(sizes.map(({ k, m, ...z }: any) => z)), flavors, min_qty: order ? whole(a.minQty || 1, 1, 500, 'The smallest order') : 1, price_cents: price, recipe_ids: keep, img: str(a.img, 20).replace(/[^a-z]/g, ''), photo: photo(a.photo, id), hidden: a.hidden === true };
       if (a.id === 'new') { const [r] = await tx`insert into menus ${tx({ ...row, chef_id: id })} returning id`; a.id = r.id; } else plus((await tx`update menus set ${tx(row)} where id = ${isId(a.id) ? a.id : null} and chef_id = ${id} returning id`)[0]);
       await refreshMenus(tx, id, undefined, a.id);
+      if (order && a.cost) {
+        const k = { pack_cents: sizes.length ? 0 : money(a.cost.k, 'Packaging', 10000), mins: sizes.length ? 0 : r2(num(a.cost.m, 0, 6000, 'Minutes')), sizes: tx.json(sizes.map((z: any) => ({ n: z.n, k: z.k, m: z.m }))) };
+        await tx`insert into menu_costs ${tx({ ...k, menu_id: a.id, chef_id: id } as any)} on conflict (menu_id) do update set ${tx(k as any)}`;
+        await tx`update chef_private set target_cents = ${money(a.cost.pay, 'Your pay an hour', 10000)}, run_cents = ${money(a.cost.run, 'Running costs an hour', 10000)} where chef_id = ${id}`;
+      }
     });
     return { go: '/kitchen/menus', toast: order ? 'Item saved' : 'Menu saved' };
   },
@@ -542,7 +548,7 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     }
     if (services.includes('event')) Object.assign(row, { event_from_cents: money(a.eventFrom, 'The catering price'), event_min_cents: money(a.eventMin, 'The catering minimum') });
     if (services.includes('class')) Object.assign(row, { class_from_cents: money(a.classFrom, 'The class price'), class_min_cents: money(a.classMin, 'The class minimum') });
-    const priv: any = { target_cents: money(a.target, 'Your goal'), mile_cents: money(a.mileCost, 'Your cost a mile', 10), mins: Object.fromEntries([...Object.keys(RUNN), 'o_shop', 'o_cook', 'o_serve', 'o_drive', 'o_clean'].filter(k => a.mins?.[k] !== undefined).map(k => [k, whole(a.mins[k], 0, 1440, 'Minutes')])), ...(services.includes('order') ? { pickup_at: str(a.pickupAt, 300) } : {}), phone, sms_ok: sms }, pay = { pay: str(a.pay, 300), pay_link: https(a.payLink) };
+    const priv: any = { target_cents: money(a.target, 'Your goal'), mile_cents: money(a.mileCost, 'Your cost a mile', 10), mins: Object.fromEntries([...Object.keys(RUNN), 'o_shop', 'o_cook', 'o_serve', 'o_drive', 'o_clean'].filter(k => a.mins?.[k] !== undefined).map(k => [k, whole(a.mins[k], 0, 1440, 'Minutes')])), ...(a.run === undefined ? {} : { run_cents: money(a.run, 'Running costs an hour', 10000) }), ...(services.includes('order') ? { pickup_at: str(a.pickupAt, 300) } : {}), phone, sms_ok: sms }, pay = { pay: str(a.pay, 300), pay_link: https(a.payLink) };
     const fresh = !c.chefId; let more = '';
     await change(async tx => {
       let id = c.chefId;
@@ -628,7 +634,10 @@ async function refreshMenus(tx: Tx, chefId: string, recipe?: string, menu?: stri
 }
 function recipeForm(a: Args) {
   const name = str(a.name, 120); if (!name) throw new Oops('Name the recipe.');
-  const ing = (Array.isArray(a.ing) ? a.ing.slice(0, 80) : []).map((i: any) => ({ q: num(i?.q, 0, 100000, 'An amount'), u: str(i?.u, 20), n: str(i?.n, 80), a: pick(i?.a, AISLES, 'Other'), c: money(i?.c, 'A cost') })).filter((i: any) => i.n); if (!ing.length) throw new Oops('Add at least one ingredient.');
+  const ing = (Array.isArray(a.ing) ? a.ing.slice(0, 80) : []).map((i: any) => {
+    const x: any = { q: num(amt(i?.q), 0, 100000, 'An amount'), u: str(i?.u, 20), n: str(i?.n, 80), a: pick(i?.a, AISLES, 'Other') }, pc = money(i?.pc, 'A package price', 10000), pq = num(amt(i?.pq), 0, 100000, 'A package size');
+    const p = pc ? { pc, pq, pu: str(i?.pu, 20) } : {}, k = pc ? useCost({ ...x, ...p, pc: pc / 100 }) : null; return { ...x, ...p, c: money(k?.c ?? i?.c, 'A cost') };
+  }).filter((i: any) => i.n); if (!ing.length) throw new Oops('Add at least one ingredient.');
   return { name, course: pick(a.course, COURSES, 'Main'), serves: num(a.serves, 0, 1000, 'Serves') || 1, allergens: some(a.allergens, AL), ing, steps: str(a.steps, 5000) };
 }
 

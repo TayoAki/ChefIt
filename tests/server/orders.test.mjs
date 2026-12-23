@@ -112,3 +112,16 @@ test('a swap note does not cover what a recipe gains later', async () => {
   const c = await kitchen('rex', { orderMin: 0 }), save = ing => c.act('recipe', { id: c.recipe, name: 'Biscuit pie', course: 'Main', serves: 4, allergens: [], steps: '', ing: ing.map(n => ({ q: 1, u: 'cup', n, a: 'Other', c: 1 })) }); ok(await save(['flour', 'butter'])); const a = ask(c, { allergies: ['milk', 'peanuts'], date: inDays(57) }); ok(await ann.act('book', a));
   assert.ok((await c.act('sendq', { id: a.id, q: {} })).error); ok(await c.act('sendq', { id: a.id, q: {}, alOk: 'Oil crust, no dairy' })); ok(await c.act('sendq', { id: a.id, q: { price: 120 } })); assert.equal((await row(a.id)).al_ok, 'Oil crust, no dairy'); ok(await save(['flour', 'butter', 'peanut butter'])); assert.match((await c.act('sendq', { id: a.id, q: {} })).error, /allergen/); ok(await c.act('sendq', { id: a.id, q: {}, alOk: 'Oil crust, no nuts' }));
 });
+
+test('costs are worked out on the server, saved by size, and never reach a client', async () => {
+  const r = { id: 'new', name: 'Costed cake', course: 'Baked goods', serves: 1, allergens: [], steps: '', ing: [{ q: '1 1/2', u: 'lb', n: 'butter', a: 'Dairy', c: 99, pc: 5, pq: 1, pu: 'lb' }, { q: 3, u: 'cup', n: 'flour', a: 'Pantry', c: 0, pc: 5, pq: 5, pu: 'lb' }, { q: 2, u: 'cup', n: 'berries', a: 'Produce', c: 6, pc: 4, pq: 1, pu: 'lb' }] };
+  ok(await b.act('recipe', r)); const [{ id: rid, ing }] = await sql`select id, ing from recipes where chef_id = ${b.chef} and name = 'Costed cake'`; assert.deepEqual(ing.map(i => i.c), [750, 79, 600]); assert.equal(ing[0].q, 1.5); assert.equal(ing[0].pc, 500);
+  const x = { id: 'new', service: 'order', name: 'Secret sums', desc: '', hidden: false, img: '', photo: '', unit: 'each', recipeIds: [rid], sizes: [{ n: 'S', p: 40, x: .5, k: 1.23, m: 47 }, { n: 'L', p: 90, x: 2, k: 4, m: 110 }], cost: { pay: 31, run: 2.5 } };
+  ok(await b.act('menu', x)); const [mn] = await sql`select id, sizes from menus where chef_id = ${b.chef} and name = 'Secret sums'`; assert.deepEqual(mn.sizes, [{ n: 'S', p: 4000, x: .5 }, { n: 'L', p: 9000, x: 2 }]);
+  const kept = async () => (await sql`select pack_cents, mins, sizes from menu_costs where menu_id = ${mn.id}`)[0]; assert.deepEqual((await kept()).sizes, [{ n: 'S', k: 123, m: 47 }, { n: 'L', k: 400, m: 110 }]);
+  const [cp] = await sql`select target_cents, run_cents from chef_private where chef_id = ${b.chef}`; assert.deepEqual({ ...cp }, { target_cents: 3100, run_cents: 250 });
+  assert.equal((await b.rest('menu_costs?select=*')).body.length, 1); assert.equal((await ann.rest('menu_costs?select=*')).body.length, 0);
+  ok(await b.act('menu', { ...x, id: mn.id, sizes: [], price: 50, cost: { ...x.cost, k: 2, m: 2.5 } })); assert.deepEqual({ ...await kept() }, { pack_cents: 200, mins: 2.5, sizes: [] });
+  assert.match((await b.act('menu', { ...x, id: mn.id, cost: { ...x.cost, pay: -4 } })).error, /pay an hour/); ok(await profile()); assert.equal((await sql`select run_cents from chef_private where chef_id = ${b.chef}`)[0].run_cents, 250);
+  await sql`update menus set deleted_at = now() where id = ${mn.id}`;
+});

@@ -2,7 +2,7 @@
 
 For anyone who sells food in Atlanta: private chefs, bakers, caterers, meal prep cooks, home food makers and cooking teachers.
 
-Clients browse, book a date or order items, approve the price and pay. Cooks get requests, prices with real profit, allergy checks, grocery lists, run sheets and receipts. Each one has their own page and address.
+Clients browse, book a date or order items, approve the price and pay. Cooks get requests, a cost calculator (package prices, packaging, time and running costs, down to a suggested price), prices with real profit, allergy checks, grocery lists, run sheets and receipts. Each one has their own page and address.
 
 There are five things to sell: dinner parties, meal prep, catering, cooking classes and food to order. Food to order has items with sizes and flavors, several orders a day, pickup or delivery, and days of notice. `/start` lists what Georgia asks for before someone can sell.
 

@@ -15,12 +15,12 @@ export const chefOut = (r: any, x: any = {}, p: any = {}) => ({
   from: d(r.from_cents), min: d(r.min_cents), prepFrom: d(r.prep_from_cents), prepMin: d(r.prep_min_cents), travel: d(r.travel_cents), rushFee: d(r.rush_fee_cents), rushHours: r.rush_hours,
   depositPct: r.deposit_pct, balanceDays: r.balance_days, cancelDays: r.cancel_days, blocked: r.blocked || [],
   trade: r.trade, eventFrom: d(r.event_from_cents), eventMin: d(r.event_min_cents), classFrom: d(r.class_from_cents), classMin: d(r.class_min_cents), orderMin: d(r.order_min_cents), delivery: d(r.delivery_cents), pickup: r.pickup, delivers: r.delivers, leadDays: r.lead_days, ordersADay: r.orders_a_day, openDays: r.open_days, openFrom: r.open_from.slice(0, 5), openTo: r.open_to.slice(0, 5), instant: r.instant, area: r.area, kitchen: r.kitchen, homeId: r.home_id, homePhone: r.home_phone,
-  ...(x.chef_id ? { target: d(x.target_cents), mileCost: d(x.mile_cents), mins: x.mins, phone: x.phone, smsOk: x.sms_ok, pickupAt: x.pickup_at, stripe: x.stripe_account ? (x.stripe_ready ? 'ready' : 'started') : '' } : {}),
+  ...(x.chef_id ? { target: d(x.target_cents), run: d(x.run_cents), mileCost: d(x.mile_cents), mins: x.mins, phone: x.phone, smsOk: x.sms_ok, pickupAt: x.pickup_at, stripe: x.stripe_account ? (x.stripe_ready ? 'ready' : 'started') : '' } : {}),
   ...(p.chef_id ? { pay: p.pay, payLink: p.pay_link, card: p.card } : {}),
 });
-export const menuOut = (r: any) => ({ chefId: r.chef_id, name: r.name, desc: r.descr, service: r.service, price: d(r.price_cents), recipeIds: r.recipe_ids, dishes: r.dishes, img: r.img, photo: r.photo, hidden: r.hidden, unit: r.unit, sizes: (r.sizes || []).map((z: any) => ({ ...z, p: z.p / 100 })), flavors: r.flavors || [], minQty: r.min_qty });
-export const ingOut = (a: any[]) => a.map(({ c, ...i }) => ({ ...i, c: (c || 0) / 100 }));
-export const ingIn = (a: any[]) => a.map(({ c, ...i }) => ({ ...i, c: cents(c) }));
+export const menuOut = (r: any, k?: any) => ({ ...(k ? { cost: { k: d(k.pack_cents), m: k.mins, sizes: k.sizes.map((z: any) => ({ ...z, k: z.k / 100 })) } } : {}), chefId: r.chef_id, name: r.name, desc: r.descr, service: r.service, price: d(r.price_cents), recipeIds: r.recipe_ids, dishes: r.dishes, img: r.img, photo: r.photo, hidden: r.hidden, unit: r.unit, sizes: (r.sizes || []).map((z: any) => ({ ...z, p: z.p / 100 })), flavors: r.flavors || [], minQty: r.min_qty });
+export const ingOut = (a: any[]) => a.map(({ c, pc, ...i }) => ({ ...i, c: (c || 0) / 100, ...(pc ? { pc: pc / 100 } : {}) }));
+export const ingIn = (a: any[]) => a.map(({ c, pc, ...i }) => ({ ...i, c: cents(c), ...(pc ? { pc: cents(pc) } : {}) }));
 export const recipeOut = (r: any) => ({ chefId: r.chef_id, name: r.name, course: r.course, serves: r.serves, allergens: r.allergens, ing: ingOut(r.ing), steps: r.steps });
 export const receiptOut = (r: any) => ({ chefId: r.chef_id, store: r.store, cat: r.cat, total: d(r.total_cents), at: r.date, photo: r.photo, parts: r.parts.map((p: any) => ({ jobId: p.jobId, amt: p.cents / 100 })) });
 export const messageOut = (r: any) => ({ jobId: r.booking_id, by: r.by, t: r.body, at: atl(r.created_at), n: r.created_at.getTime(), seen: !!r.seen_at });

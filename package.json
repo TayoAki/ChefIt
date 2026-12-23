@@ -9,7 +9,7 @@
     "db": "supabase start",
     "seed": "node --env-file=.env scripts/seed.mjs",
     "check": "tsc --noEmit -p .",
-    "test": "npm run check && node --test tests/unit/maths.test.mjs",
+    "test": "npm run check && node --test tests/unit/*.test.mjs",
     "test:all": "npm run check && scripts/test-all.sh"
   },
   "repository": {

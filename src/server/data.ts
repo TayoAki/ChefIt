@@ -20,7 +20,7 @@ export async function shop(tx: Tx, one?: string) {
   const orders = await tx`select chef_id, date, count(*)::int as n from order_days where chef_id in ${tx(ids)} and date >= ${today()} group by chef_id, date`;
   return {
     orders: orders.reduce((o: any, r) => { (o[r.chef_id] ||= {})[r.date] = r.n; return o; }, {}),
-    chefs: by(chefs, 'id', r => M.chefOut(r)), menus: by(menus, 'id', M.menuOut), reviews: by(reviews, 'booking_id', M.reviewOut),
+    chefs: by(chefs, 'id', r => M.chefOut(r)), menus: by(menus, 'id', r => M.menuOut(r)), reviews: by(reviews, 'booking_id', M.reviewOut),
     dates: dates.reduce((o: any, r) => { (o[r.chef_id] ||= {})[r.date] = 1; return o; }, {}),
   };
 }
@@ -53,6 +53,7 @@ export async function kitchen(tx: Tx, chefId: string, one?: string) {
   const [x] = await tx`select * from chef_private where chef_id = ${chefId}`;
   const [p] = await tx`select * from chef_pay where chef_id = ${chefId}`;
   const menus = await tx`select * from menus where chef_id = ${chefId} order by created_at`;
+  const costs = group(await tx`select * from menu_costs where chef_id = ${chefId}`, 'menu_id');
   const recipes = await tx`select * from recipes where chef_id = ${chefId} and deleted_at is null`;
   const js = await tx`select * from bookings where chef_id = ${chefId} ${one ? tx`and id = ${one}` : tx``}`;
   const ids = js.length ? js.map(j => j.id) : ['00000000-0000-0000-0000-000000000000'];
@@ -67,7 +68,7 @@ export async function kitchen(tx: Tx, chefId: string, one?: string) {
   return {
     chefs: { [chefId]: M.chefOut(c, x, p) },
     // A deleted menu stays readable for the bookings that already use it.
-    menus: by(menus.filter(m => !m.deleted_at || used.has(m.id)), 'id', r => ({ ...M.menuOut(r), ...(r.deleted_at ? { gone: true } : {}) })),
+    menus: by(menus.filter(m => !m.deleted_at || used.has(m.id)), 'id', r => ({ ...M.menuOut(r, costs[r.id]?.[0]), ...(r.deleted_at ? { gone: true } : {}) })),
     recipes: by(recipes, 'id', M.recipeOut), jobs, receipts: by(receipts, 'id', M.receiptOut), messages: by(messages, 'id', M.messageOut), reviews: by(reviews, 'booking_id', M.reviewOut),
   };
 }
