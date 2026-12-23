@@ -7,3 +7,4 @@
 body[data-busy] .btn{opacity:.6;pointer-events:none}
 #toast button{background:none;border:0;color:inherit;font:700 16px Figtree,sans-serif;text-decoration:underline;margin-left:12px;padding:10px;cursor:pointer}
 .logo{max-width:62vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foot{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:36px;font-size:15px}.foot a{color:inherit;padding:8px 0}

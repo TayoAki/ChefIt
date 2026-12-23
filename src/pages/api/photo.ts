@@ -10,7 +10,7 @@ export const POST: APIRoute = ({ request, url, locals }) => safely(async () => {
   const id = locals.ctx.chefId; if (!id) throw new Oops('Set up your kitchen first.', 403);
   await limit(sql(), id, 'photo', 100, 'That is a lot of photos for one day. Try again tomorrow.', today());
   return json({ id: await savePhoto(url.searchParams.get('for') === 'receipt' ? 'receipts' : 'photos', id, await request.arrayBuffer()) });
-});
+}, 'Photo');
 /** A receipt photo, only for the chef who owns that receipt. */
 export const GET: APIRoute = async ({ url, locals }) => {
   const id = url.searchParams.get('receipt') || '', u = locals.ctx.user, no = () => new Response('Not found', { status: 404 });

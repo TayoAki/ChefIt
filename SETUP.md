@@ -41,6 +41,15 @@ A chef's own domain: add it in Vercel, point it as Vercel says, then enter it at
 
 Add and verify your domain, make an API key, and set `RESEND_API_KEY` and `EMAIL_FROM`.
 
+## 3b. Beta label and help
+
+- Set `BETA=on` to show a Beta label and a note on the help and terms pages. Clear it when the beta ends.
+- Set `SUPPORT_EMAIL` to an address made for this, such as `help@yourdomain.com`. Everyone can see it. Make sure mail to it reaches you.
+- Reports from people and anything that breaks are emailed to every `OWNER_EMAILS` address and listed at `/owner`. Each kind of error is emailed once a day, ten at most.
+- Point a free uptime monitor at `https://yourdomain.com/api/health`. It answers `ok`, or an error when the site or its database is down. This also covers a day when email itself is broken.
+
+For a beta without card payments, skip step 4. Clients then pay their cook directly, the way each cook sets under Profile, Getting paid.
+
 ## 4. Payments (Stripe)
 
 1. Turn on Connect. Choose the setup where connected accounts are paid directly, use the full Stripe dashboard, pay their own fees and carry their own losses.
@@ -67,5 +76,5 @@ Make a key at platform.claude.com, set a monthly spend limit there, and set `ANT
 
 ## If something goes wrong
 
-- Vercel, Logs shows errors. Alerts that did not send are in the `outbox` table with the reason.
+- Look at `/owner` first. Vercel, Logs has the full errors. Alerts that did not send are in the `outbox` table with the reason.
 - The timed job runs every ten minutes to retry refunds and alerts. Reminders go out between 9 am and 6 pm Atlanta time.

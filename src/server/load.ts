@@ -1,4 +1,5 @@
 /** Works out what one address shows: which screen, whose records, and what the browser tab says. */
+import { atl } from '../core/util.js';
 import { asUser, sql } from './db';
 import { isId } from './booking';
 import { unproved } from './notify';
@@ -20,7 +21,7 @@ const MARKET = 'Private chefs, bakers, caterers and home cooks in Atlanta. Brows
 export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Promise<Page> {
   const hit = match(path, ctx.site?.id), [view, arg] = hit || ['gone', ''], side = SIDE(view), user = ctx.user;
   const home = ctx.main ? '' : origin();
-  const base = { confirm: user && have.sms() ? await unproved(sql(), user.id) : '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost() } };
+  const base = { confirm: user && have.sms() ? await unproved(sql(), user.id) : '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost(), beta: env('BETA') === 'on', support: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env('SUPPORT_EMAIL')) ? env('SUPPORT_EMAIL') : '' } };
   const page = (o: Partial<Page> & { d?: any; more?: any }): Page => ({ view, id: arg, title: 'Ladle', desc: MARKET, image: '/img/spread-l.webp', state: { ...base, ...o.more, d: o.d || {} }, ...o });
   const gone = () => page({ view: 'gone', id: '', title: 'Not found', status: 404 });
   const signin = () => page({ view: 'signin', id: path + (q.size ? '?' + q : ''), title: 'Sign in' });
@@ -35,6 +36,7 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
   }
   if (side !== 'client' && !ctx.main) return page({ go: home + path + (q.size ? '?' + q : '') });
   if (['terms', 'privacy'].includes(view)) return page({ title: view === 'terms' ? 'Terms' : 'Privacy' });
+  if (view === 'help') return page({ title: 'Help' });
   if (view === 'start') return page({ title: 'Start a food business in Atlanta', desc: 'What bakers, caterers, meal prep cooks and private chefs need to start selling in Georgia, and how to take orders on Ladle.', index: true });
   if (view === 'signin') return user ? page({ go: safeNext(q.get('next')) }) : page({ id: safeNext(q.get('next')), title: 'Sign in' });
 
@@ -61,7 +63,9 @@ export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Prom
   if (side === 'owner') {
     if (!ctx.owner) return gone();
     const rows = await sql()`select ${sql()(M.CHEF_COLS)} from chefs order by approved, created_at`, tax = await D.tax(sql() as any), rv = await sql()`select * from reviews where not removed order by created_at desc limit 40`;
-    return page({ d: { chefs: Object.fromEntries(rows.map(r => [r.id, M.chefOut(r)])), reviews: Object.fromEntries(rv.map(r => [r.booking_id, M.reviewOut(r)])) }, more: { tax }, title: view === 'rates' ? 'Sales tax rates' : 'Owner' });
+    const said = await sql()`select id, email, page, device, body, created_at from reports where not sorted order by id desc limit 50`, bugs = await sql()`select key, place, message, page, count, last_at from problems where not sorted order by browser, last_at desc limit 50`;
+    const [mail] = await sql()`select count(*) filter (where status = 'failed' and error <> 'Too late to be useful' and created_at > now() - interval '7 days')::int as failed, count(*) filter (where status in ('waiting', 'sending') and next_at < now() - interval '30 minutes')::int as late, (select count(*) from reports where not sorted)::int as said, (select count(*) from problems where not sorted)::int as bugs from outbox`;
+    return page({ d: { chefs: Object.fromEntries(rows.map(r => [r.id, M.chefOut(r)])), reviews: Object.fromEntries(rv.map(r => [r.booking_id, M.reviewOut(r)])) }, more: { tax, watch: { failed: mail.failed, late: mail.late, more: Math.max(0, mail.said - 50) + Math.max(0, mail.bugs - 50), said: said.map(r => ({ ...r, id: String(r.id), created_at: atl(r.created_at) })), bugs: bugs.map(r => ({ ...r, last_at: atl(r.last_at) })) } }, title: view === 'rates' ? 'Sales tax rates' : 'Owner' });
   }
   if (view === 'account') return asUser(user, async tx => { const [p] = await tx`select name, phone, sms_ok from profiles where user_id = ${user.id}`; return page({ more: { profile: { name: p?.name || '', phone: p?.phone || '', sms: !!p?.sms_ok } }, title: 'Account' }); });
 

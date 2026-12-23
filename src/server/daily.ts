@@ -1,4 +1,5 @@
 /** Reminders that depend on the date: deposits, balances, reviews, labels and tax rates. The key on each one stops repeats. */
+import { broke } from './problems';
 import { sql, change } from './db';
 import { see } from './booking';
 import { tellChef, tellClient, tellOwner } from './notify';
@@ -21,10 +22,12 @@ export async function daily() {
       if (b.status === 'booked' && r.next && gap(r.next) <= 2 && r.labels) await tellChef(tx, b.chef_id, { key: `labels:${b.id}:${r.next}`, subject: `Read ${plural(r.labels, 'label')} for ${b.client_name}`, text: `${b.client_name} has an allergy, and ${plural(r.labels, 'label')} on the grocery list ${r.labels > 1 ? 'are' : 'is'} not checked yet.`, path: mine + '?tab=groceries' });
       if (b.status === 'done' && r.last! < t) { const [had] = await tx`select 1 from reviews where booking_id = ${b.id}`; if (!had) await tellClient(tx, b, { key: 'review:' + b.id, subject: b.service === 'dinner' ? `How was dinner with ${b.chef}?` : `How was ${b.chef}?`, text: `A short review helps other people find ${b.chef}.`, path, sms: false }); }
     });
-  } catch (e: any) { console.error('Reminder', b.id, e.message); }
+  } catch (e: any) { await broke('Reminder', e); }
   const [{ end }] = await sql()`select max(to_date) as end from tax_rates`;
   if (gap(end) <= 21) await change(tx => tellOwner(tx, { key: 'tax:' + end + (gap(end) <= 7 ? ':now' : ''), subject: 'Sales tax rates run out soon', text: `The Georgia rates are confirmed through ${fd(end, { month: 'long', day: 'numeric', year: 'numeric' })}. Quotes for later dates wait until you add the next quarter.`, path: '/owner/rates' }));
   await sql()`delete from usage where day < ${addD(t, -7)}`;
   await sql()`delete from tries where at < now() - interval '2 days'`;
+  await sql()`delete from problems where last_at < now() - interval '30 days'`;
+  await sql()`delete from reports where created_at < now() - case when sorted then interval '180 days' else interval '1 year' end`;
   return rows.length;
 }

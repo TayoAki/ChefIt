@@ -12,7 +12,7 @@ import { amt, minsEach, useCost } from '../core/cost.js';
 import { calcOut, recSum, rowOut, qForm, qPrev, qRisk, qRows, qTot } from '../ui/chef.js';
 import { bubbles, T } from '../ui/messages.js';
 import { draw, drawSheet as sheetHtml, prepare, readCart } from '../ui/render.js';
-import { act, post, reload, here, sendPhoto, draftMenu } from './api.js';
+import { act, post, reload, tellServer, here, sendPhoto, draftMenu } from './api.js';
 
 const $ = q => document.querySelector(q), page = JSON.parse($('#state').textContent);
 let view = page.view, id = page.id, dirty = false, last = '', busyNow = false, stop, tick;
@@ -31,7 +31,7 @@ const mark = e => !e?.closest?.('#view,#tabs') ? '' : e.id ? '#' + CSS.escape(e.
 function render() {
   if (view === 'explore') try { sessionStorage.setItem('find', JSON.stringify(Object.fromEntries(Object.entries(S.f).filter(([k]) => k.startsWith('x_'))))); } catch {}
   const ae = document.activeElement, fid = mark(ae), sel = ae?.selectionStart, key = view + id + S.jt + S.bs, rails = [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].map(e => e.scrollLeft);
-  let p; try { p = draw(view, id); } catch (e) { console.error(e); p = { html: `<h1>This screen did not load</h1><p>${h(e.message)}</p>`, bar: '', tabs: '' }; }
+  let p; try { p = draw(view, id); } catch (e) { console.error(e); tellServer(e); p = { html: `<h1>This screen did not load</h1><p>${h(e.message)}</p>`, bar: '', tabs: '' }; }
   $('#view').innerHTML = p.html; dirty = false; set($('#bar'), p.bar); $('#tabs').hidden = !p.tabs; $('#tabs').innerHTML = p.tabs;
   if (key === last) { [...document.querySelectorAll('#view .rail,#view .bars,#view .sub')].forEach((e, i) => { e.scrollLeft = rails[i] || 0; }); refocus(fid, sel); } else { showTab(); refocus(fid); }
   last = key; showSheet();
@@ -140,6 +140,7 @@ const A = {
   true: () => run('true', { id }), conf: (_, pay) => run('conf', { id, pay }), notcome: (_, pay) => run('notcome', { id, pay }), unrec: (_, pay) => run('unrec', { id, pay }), endplan: (_, k) => run('endplan', { id, weeks: +k }), giveback: () => { const a = n(get('gb_a')); if (!a) return toast('Enter the amount'); run('giveback', { id, amount: a }, () => clearF('gb_')); }, delreview: k => run('delreview', { id: k }), phoneagain: () => run('phoneagain', {}, () => clearF('pc_')), phoneoff: () => run('phoneagain', { off: true }, () => clearF('pc_')), rec: () => { const a = n(get('rp_a')); if (!a) return toast('Enter the amount'); run('rec', { id, amount: a, kind: get('rp_k'), method: get('rp_m') }, () => clearF('rp_')); },
   paylink: () => { const u = get('jl').trim(); if (u && !safeUrl(u)) return toast('Paste a full https:// link'); run('paylink', { id, link: u }, () => clearF('jl')); },
   split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), trip = id && job(id) ? splitOf(job(id)) : [], need = trip.filter(j => groceries(j).length), shared = on.length < 2 && need.length > 1 && on.every(j => need.some(x => x.id === j.id)), use = on.length > 1 ? on : shared ? js.filter(j => need.some(x => x.id === j.id)) : js.filter(j => ['booked', 'approved'].includes(j.status)), costed = shared && need.every(j => groEst(j) > 0), size = j => costed ? groEst(j) : units(j), sum = use.reduce((a, j) => a + size(j), 0) || 1; if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * size(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
+  again: () => { clearF('hp_'); render(); }, sorted: (what, k) => run('sorted', { what, id: k }),
   delrec: k => run('bin', { what: 'receipts', id: k }), delmenu: k => run('bin', { what: 'menus', id: k }), delrcp: k => run('bin', { what: 'recipes', id: k }),
   useprice1: (i, p) => { if (!/^\d/.test(i)) S.f.mn_p = p; else S.f.mn_z[+i].p = p; render(); toast('Price changed. Save the item to keep it.'); },
   rowadd: () => { S.f.r_rows.push({ q: '', u: '', n: '', a: 'Produce', c: '' }); render(); [...document.querySelectorAll('.ingr .n')].at(-1).focus(); }, rowdel: k => { S.f.r_rows.splice(+k, 1); render(); },
@@ -155,6 +156,7 @@ const SUB = {
   signin: () => sendCode(get('si_email')),
   code: async next => { if (busyNow) return; lock(true); try { await post('/api/signin', { email: S.f.si_to, code: get('si_code') }); lock(false); if (view === 'book') { S.user = { email: S.f.si_to }; S.sheet = null; showSheet(); return sendBook(); } leave(next || '/bookings'); } catch (e) { lock(false); fail(e.message); } },
   account: () => run('account', { name: get('ac_n'), phone: get('ac_p'), sms: get('ac_sms', false) === true }, () => clearF('ac_')),
+  report: () => { let from = ''; try { const r = new URL(document.referrer); if (r.host === location.host) from = r.pathname; } catch {} run('report', { text: get('hp_t'), email: S.user?.email || get('hp_e'), page: from, device: navigator.userAgent }, () => { clearF('hp_'); S.f.hp_done = 1; }); },
   phonecode: () => run('phonecode', { code: get('pc_code') }, () => clearF('pc_')),
   msg: async (_, side) => { const t = get('msg').trim(); if (!t || busyNow) return; const say = S.f.say || ''; await run('msg', { id, side, text: t, way: side === 'chef' && say === 'way', rebook: side === 'chef' && (say === 'rebook' || /hold a date/.test(t)) }, () => { S.f.msg = ''; S.f.say = ''; $('#msg').value = ''; $('#bar')._h = ''; tabUrl(''); }); $('#msg')?.focus(); scrollTo(0, document.body.scrollHeight); },
   receipt: () => { if (S.ph.rc_p?.busy) return fail('Wait for the photo to finish.'); run('receipt', { store: get('rc_s'), total: n(get('rc_t')), cat: get('rc_c'), date: get('rc_d') || today(), photo: v('rc_p'), jobId: id, parts: [...document.querySelectorAll('[id^=rs_]')].map(e => ({ jobId: e.id.slice(3), amt: r2(n(e.value)) })).filter(p => p.amt > 0) }); },
@@ -214,6 +216,8 @@ document.addEventListener('change', e => {
 document.addEventListener('focusout', () => setTimeout(() => { if (dirty && !typing()) render(); }, 60));
 document.addEventListener('toggle', e => { if (e.target.dataset?.k) S.op[e.target.dataset.k] = e.target.open; }, true);
 $('#sheet').addEventListener('close', () => { S.sheet = null; S.err = ''; }); $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') e.target.close(); });
+/* Our own script errors go to the owner. Browser add-ons and lost connections do not. */
+const ours = e => String(e?.stack || '').includes(location.origin); addEventListener('error', e => { if (ours(e.error)) tellServer(e.error); }); addEventListener('unhandledrejection', e => { if (ours(e.reason) && !/abort|offline|fetch|network|load failed/i.test(`${e.reason.name} ${e.reason.message}`)) tellServer(e.reason); });
 addEventListener('pageshow', e => { if (e.persisted) { lock(false); refresh(true); } });
 
 /* ---------- start ---------- */

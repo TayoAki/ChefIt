@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { json, safely, body } from '../../server/reply';
 import { Oops } from '../../server/env';
 import { sql, tried } from '../../server/db';
+import { broke } from '../../server/problems';
 
 /** Email a six-digit code, or check one. */
 export const POST: APIRoute = ({ request, locals }) => safely(async () => {
@@ -10,7 +11,7 @@ export const POST: APIRoute = ({ request, locals }) => safely(async () => {
   if (!code) {
     await tried(sql(), [...(ip ? [['send:ip:' + ip, 20, 60], ['sendday:ip:' + ip, 60, 1440], [`send:${email}:${ip}`, 5, 60]] : []), ['send:' + email, 20, 60]] as any, 'That is a lot of codes. Wait an hour, or use the newest one we sent.');
     const { error } = await auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
-    if (error) { console.error('Sign-in email', error.status, error.message); throw new Oops(error.status === 429 ? 'We just sent you a code. Wait a minute before you ask for another.' : 'The code did not send. Check the address and try again.'); }
+    if (error) { if (error.status !== 429 && !['email_address_invalid', 'validation_failed'].includes(String(error.code))) await broke('Sign-in email', error); throw new Oops(error.status === 429 ? 'We just sent you a code. Wait a minute before you ask for another.' : 'The code did not send. Check the address and try again.'); }
     return json({ sent: true });
   }
   const token = String(code).replace(/\D/g, ''); if (token.length !== 6) throw new Oops('The code has six numbers.');

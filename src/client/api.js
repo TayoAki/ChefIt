@@ -2,6 +2,9 @@
 async function read(r) { let x = null; try { x = await r.json(); } catch {} if (!r.ok || !x) throw Error(x?.error || 'That did not go through. Check your connection and try again.'); return x; }
 const send = (url, o) => fetch(url, o).catch(e => { if (e.name === 'AbortError') throw e; throw Error('You seem to be offline. Check your connection and try again.'); });
 export const post = (url, data, method = 'POST') => send(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data ?? {}) }).then(read);
+let told = 0;
+/** Tell the server a script broke, a few times a page at most. Never gets in the way. */
+export const tellServer = e => { if (told++ > 2) return; const at = String(e?.stack || '').match(/[^/\s()]+:\d+(?=:\d+)/)?.[0] || ''; fetch('/api/oops', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ page: location.pathname, message: `${e?.message || e}${at ? ' at ' + at : ''}` }) }).catch(() => {}); };
 export const here = () => location.pathname + location.search;
 export const act = (action, args) => post('/api/do', { action, args, path: here() });
 export const reload = () => send('/api/page?path=' + encodeURIComponent(here()), { cache: 'no-store' }).then(read);

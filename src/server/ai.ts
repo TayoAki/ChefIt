@@ -1,4 +1,5 @@
 /** Menu drafts and label checks from Claude. The key stays here, each chef has a daily limit, and every answer is checked. */
+import { broke } from './problems';
 import Anthropic from '@anthropic-ai/sdk';
 import { sql, change, limit } from './db';
 import { env, have, Oops } from './env';
@@ -32,9 +33,8 @@ async function ask(prompt: string, schema: any, effort: 'low' | 'medium', signal
     return JSON.parse((r.content.filter((b: any) => b.type === 'text').at(-1) as any)?.text || 'null');
   } catch (e: any) {
     if (e instanceof Oops || e instanceof Anthropic.APIUserAbortError) throw e;
-    console.error('Claude', e?.status || '', e?.message);
     if (e instanceof Anthropic.RateLimitError || e?.status === 529) throw new Oops('Claude is busy. Try again in a minute.', 503);
-    throw new Oops('The draft did not come through. Try again, or ask for fewer dishes.', 502);
+    await broke('Claude', e); throw new Oops('The draft did not come through. Try again, or ask for fewer dishes.', 502);
   }
 }
 const ready = async (chefId: string) => { if (!have.ai()) throw new Oops('AI menus are not set up on this site yet.', 503); await limit(sql(), chefId, 'ai', DAILY(), `That is ${DAILY()} AI requests today, which is the limit. Try again tomorrow.`, today()); };

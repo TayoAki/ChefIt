@@ -1,5 +1,5 @@
 /** Every change anyone can make. The browser only names what it wants; the rules, prices and steps are decided here. */
-import { sql, change, limit, type Tx } from './db';
+import { sql, change, limit, tried, type Tx } from './db';
 import type { Ctx } from './context';
 import { Oops, have, origin } from './env';
 import * as D from './data';
@@ -7,6 +7,7 @@ import * as M from './map';
 import { lock, see, say, hold, free, step, settle, landed, giveBack, refundDue, end, isId } from './booking';
 import { tellChef, tellClient, tellOwner, e164, askPhone, provePhone, unproved, flushSoon } from './notify';
 import { checkout, closeSessions, connect, sendRefunds } from './stripe';
+import { room } from './problems';
 import { checkLabels, readMenu } from './ai';
 import { amt, useCost } from '../core/cost.js';
 import { withState, chef, job } from '../core/state.js';
@@ -596,6 +597,18 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
     await change(async tx => { const [r] = await tx`update chefs set approved = ${a.on === true} where id = ${a.id} returning id, slug`; plus(r); if (a.on) await tellChef(tx, r.id, { key: 'open:' + r.id, subject: 'Your kitchen is open', text: 'Clients can now find and book you on Ladle.', path: '/chefs/' + r.slug }); });
     return { toast: a.on ? 'Approved. Their page is live.' : 'Their page is off' };
   },
+  /** Anyone can say something is wrong, signed in or not. */
+  async report(c, a) {
+    const text = str(a.text, 3000), email = c.user?.email || str(a.email, 254).toLowerCase(); if (text.length < 5) throw new Oops('Say what went wrong.'); if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Oops('Check your email address.');
+    const page = /^\/[\w\-/]{0,200}$/.test(String(a.page)) ? String(a.page) : '', who = c.user ? 'user:' + c.user.id : 'ip:' + c.ip;
+    await tried(sql(), [['report:' + who, 6, 60], c.user ? ['report:in', 200, 60] : ['report:out', 60, 60]], 'That is a lot of reports. Try again in an hour.');
+    await change(async tx => {
+      const [r] = await tx`insert into reports (user_id, email, page, device, body) values (${c.user?.id || null}, ${email}, ${page}, ${str(a.device, 300)}, ${text}) returning id`;
+      const left = await room(tx, 'report'); if (left) await tellOwner(tx, { key: 'report:' + r.id, subject: 'Someone reported a problem', text: `From: ${email || 'no email given'}${c.chefId ? ', a cook' : ''}\nPage: ${page || 'not known'}\n\n${text}${left === 'last' ? '\n\nThat is the last report we email today. The rest are on the owner page.' : ''}`, path: '/owner' });
+    });
+    return { toast: 'Sent. Thank you.' };
+  },
+  async sorted(c, a) { boss(c); if (a.what === 'report') { if (/^\d{1,15}$/.test(String(a.id))) await sql()`update reports set sorted = true where id = ${String(a.id)}`; } else await sql()`update problems set sorted = true where key = ${str(a.id, 40)}`; return { toast: 'Marked as sorted' }; },
   async delreview(c, a) { boss(c); if (isId(a.id)) await sql()`update reviews set removed = true where booking_id = ${a.id}`; return { toast: 'Review taken down' }; },
   async domain(c, a) {
     boss(c); if (!isId(a.id)) throw new Oops('That is not here any more.'); const slug = str(a.slug, 40).toLowerCase(), dom = str(a.domain, 200).toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');

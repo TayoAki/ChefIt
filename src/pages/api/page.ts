@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { loadPage } from '../../server/load';
-import { json, safely } from '../../server/reply';
+import { json, safely, where } from '../../server/reply';
 export const GET: APIRoute = ({ url, locals }) => safely(async () => {
-  const u = new URL(url.searchParams.get('path') || '/', 'http://x'), p = await loadPage(locals.ctx, u.pathname, u.searchParams);
+  const u = where(url.searchParams.get('path')), p = await loadPage(locals.ctx, u.pathname, u.searchParams);
   return json(p.go ? { go: p.go } : { view: p.view, id: p.id, state: p.state });
-});
+}, 'Refreshing a page');

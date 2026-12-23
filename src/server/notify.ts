@@ -63,6 +63,8 @@ async function email(r: any) {
   const [, name, addr] = from.match(/^(.*?)\s*<(.+)>$/) || [, '', from];
   return post(env('MAILPIT_URL') + '/api/v1/send', {}, JSON.stringify({ From: { Email: addr, Name: name }, To: [{ Email: r.recipient }], Subject: r.subject, Text: text, HTML: html(r) }), 'application/json');
 }
+/** One email sent at once, without the database. Resend sends each id only once. */
+export const emailNow = async (id: string, recipient: string, subject: string, body: string) => { if (have.email()) await email({ id, recipient, subject, body, link: '' }); };
 async function sms(r: any) {
   const id = env('TWILIO_ACCOUNT_SID'), from = env('TWILIO_MESSAGING_SERVICE_SID') ? { MessagingServiceSid: env('TWILIO_MESSAGING_SERVICE_SID') } : { From: env('TWILIO_FROM') };
   return post(`${env('TWILIO_API') || 'https://api.twilio.com'}/2010-04-01/Accounts/${id}/Messages.json`, { authorization: 'Basic ' + Buffer.from(id + ':' + env('TWILIO_AUTH_TOKEN')).toString('base64') }, new URLSearchParams({ To: r.recipient, Body: r.body + (r.link ? ' ' + r.link : ''), ...from } as any).toString(), 'application/x-www-form-urlencoded');

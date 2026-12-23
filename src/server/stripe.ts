@@ -1,4 +1,5 @@
 /** Card and bank payments. Money goes straight into the chef's own Stripe account (direct charges). */
+import { broke } from './problems';
 import Stripe from 'stripe';
 import { sql, change } from './db';
 import { env, need, origin, Oops } from './env';
@@ -104,7 +105,7 @@ export async function sendRefunds() {
     await sql()`update payments set stripe_refund = ${x.id}, status = 'received', settled_at = now() where id = ${r.id}`;
     if (x.status === 'failed' || x.status === 'canceled') await bounced(x.id);
   } catch (e: any) {
-    console.error('Refund not sent', r.id, e.message); if (lost(e)) { await dropAccount(r.acct); continue; }
+    if (lost(e)) { await dropAccount(r.acct); continue; } if (e?.type !== 'StripeInvalidRequestError') await broke('Refund', e);
     // Only a clear "no" gets a new key. After a lost connection the same key makes sure it cannot go out twice.
     if (e?.type === 'StripeInvalidRequestError') await sql()`update payments set tries = tries + 1 where id = ${r.id} and tries = ${r.tries}`;
     await change(tx => tellChef(tx, r.chef_id, { key: 'refundfail:' + r.id, subject: 'A refund needs you', text: 'Stripe could not send a refund, often because the balance is too low. Ladle keeps trying. You can also refund it in Stripe.', path: '/kitchen/jobs/' + r.booking_id }));

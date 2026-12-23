@@ -41,6 +41,7 @@ export function draw(view, id) {
   const side = SIDE(view), home = S.site && view === 'chef', top = PARENT[view] || view, root = top === view || home, kitchen = side === 'chef' && !!S.me;
   S.bar = ''; S.barN = 0; S.drawing = true; let html;
   try { html = (V[view] || V.gone)(id); } finally { S.drawing = false; }
+  if (!['chat', 'reply', 'help', 'signin', 'book'].includes(view)) html += `<p class="foot"><a href="${h(go('help'))}">Help and problems</a><a href="${h(go('terms'))}">Terms</a><a href="${h(go('privacy'))}">Privacy</a></p>`;
   const u = S.user, mine = side === 'chef' ? myJobs().map(j => j.id) : [], count = side === 'chef' ? { inbox: unread('client', mine) } : { messages: unread('chef', all('jobs').map(j => j.id)) };
   const tabs = side === 'owner' ? '' : (kitchen ? KITCHEN : CLIENT).map(t => `<a href="${h(t === 'explore' ? '/' : go(t))}"${t === top || (home && t === 'explore') ? ' aria-current="page"' : ''}>${ico(t)}${t === 'explore' && S.site ? 'Menus' : LABEL[t]}${count[t] ? `<b>${count[t]}</b>` : ''}</a>`).join('');
   const pill = !u ? (view === 'signin' ? null : [go('signin'), 'Sign in']) : side === 'chef' ? ['/', 'Switch to client'] : u.chef && !S.site ? [go('today'), 'Switch to kitchen'] : view === 'account' ? null : [go('account'), 'Account'];

@@ -2,7 +2,7 @@
 import { S } from './state.js';
 const KITCHEN = { today: '/kitchen', jobs: '/kitchen/jobs', menus: '/kitchen/menus', money: '/kitchen/money', inbox: '/kitchen/inbox', profile: '/kitchen/profile' };
 const KITCHEN_ID = { job: '/kitchen/jobs/', menu: '/kitchen/menus/', recipe: '/kitchen/recipes/', draft: '/kitchen/draft/', reply: '/kitchen/inbox/', receipt: '/kitchen/receipts/' };
-const PLAIN = { bookings: '/bookings', messages: '/messages', signin: '/signin', account: '/account', start: '/start', terms: '/terms', privacy: '/privacy' };
+const PLAIN = { bookings: '/bookings', messages: '/messages', signin: '/signin', account: '/account', start: '/start', help: '/help', terms: '/terms', privacy: '/privacy' };
 const OWNER = { owner: '/owner', rates: '/owner/rates' };
 const flip = o => Object.fromEntries(Object.entries(o).map(([a, b]) => [b, a]));
 const PATHS = flip({ ...KITCHEN, ...PLAIN, ...OWNER });
