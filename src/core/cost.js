@@ -5,6 +5,8 @@ export const amt = v => {
   const t = String(v ?? '').trim().replace(/(\d)?\s*([\u00bc-\u00be\u2150-\u215e])/, (_, w, f) => (w ? w + ' ' : '') + f.normalize('NFKD').replace('\u2044', '/')).replace(/,(?=\d{3}(\D|$))/g, '');
   const x = t.match(/^(?:(\d+)[\s-]+)?(\d+)\s*\/\s*(\d+)/); return x ? +x[3] ? n(x[1]) + x[2] / x[3] : 0 : n(t);
 };
+/** Extra minutes for each one: null when nothing readable was typed, because 0 means the time never changes. */
+export const minsEach = v => /^\s*(\.?\d|[\u00bc-\u00be\u2150-\u215e]|-)/.test(String(v ?? '')) ? amt(v) : null;
 const G = { g: 1, gram: 1, gr: 1, kg: 1000, kilo: 1000, kilogram: 1000, oz: 28.3495, ounce: 28.3495, lb: 453.592, pound: 453.592, '#': 453.592, stick: 113.398 }; // grams
 const CUP = 236.588, ML = { ml: 1, milliliter: 1, l: 1000, liter: 1000, litre: 1000, tsp: CUP / 48, teaspoon: CUP / 48, tbsp: CUP / 16, tbs: CUP / 16, tablespoon: CUP / 16, 'fl oz': CUP / 8, floz: CUP / 8, 'fluid ounce': CUP / 8, cup: CUP, c: CUP, pint: CUP * 2, pt: CUP * 2, quart: CUP * 4, qt: CUP * 4, gallon: CUP * 16, gal: CUP * 16 };
 const EACH = { '': 1, each: 1, ea: 1, piece: 1, pc: 1, pcs: 1, egg: 1, large: 1, count: 1, ct: 1, dozen: 12, doz: 12, dz: 12 };

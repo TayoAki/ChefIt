@@ -48,8 +48,15 @@ const priced = (c, service) => ({ prep: [c.prepFrom, c.prepMin], event: [c.event
 export const USUAL = { dinner: 6, prep: 12, event: 40, class: 8 };
 /** The work on one visit from the times in the profile, without driving. */
 export const usualMins = (chefId, service) => { const M = minsOf({ chefId, service }); return Object.values(M).reduce((a, b) => a + b, 0) - M.drive; };
-/** Everything about one visit with this menu, for its usual number. Miles are only known on a real booking. */
-export const visitCost = (mn, k = mn.cost || {}, now = {}) => { const c = { ...chef(mn.chefId), ...now }; return visitUp({ p: mn.price, g: n(k.g) || USUAL[mn.service], food: plateCost(mn), k: k.k, o: k.o, m: n(k.m) || usualMins(mn.chefId, mn.service), w: k.w, drive: minsOf(mn).drive * 2, pay: c.target, run: c.run, min: priced(c, mn.service)[1], travel: c.travel }); };
+/** Until the chef says otherwise, a quarter of the work grows with the group and the rest is there for any size. */
+const GROWS = .25;
+/** The work on one visit for a group of this size: the usual time, plus some minutes for each one above the usual number, or less below it. e: minutes each. */
+export const sized = (chefId, service, k, count) => {
+  const g = n(k?.g) || USUAL[service] || 1, m = n(k?.m) || usualMins(chefId, service), e = k?.e == null || k.e === '' ? m * GROWS / g : n(k.e), t = n(count) > 0 ? Math.max(m * GROWS, m + (n(count) - g) * e) : m;
+  return { g, m: t, w: m ? n(k?.w) * t / m : n(k?.w), e };
+};
+/** Everything about one visit with this menu, for its usual number or another one. Miles are only known on a real booking. */
+export const visitCost = (mn, k = mn.cost || {}, now = {}, count = 0) => { const c = { ...chef(mn.chefId), ...now }, t = sized(mn.chefId, mn.service, k, count); return visitUp({ p: mn.price, g: count || t.g, food: plateCost(mn), k: k.k, o: k.o, m: t.m, w: t.w, drive: minsOf(mn).drive * 2, pay: c.target, run: c.run, min: priced(c, mn.service)[1], travel: c.travel }); };
 export const groEst = j => { const rs = recsOf(menuOf(j)); return r2(rs.reduce((a, r) => a + recCost(r) * factor(j, r, rs.length), 0)); };
 /* What the server stores when a quote goes out. The client can read it, so the chef's own grocery cost stays out unless it is billed. */
 export const freeze = j => { const q = thaw(quote(j)), x = { ...j, quote: q }, c = calc(x), own = q.rate !== '' && q.rate != null; if (q.gmode !== 'cost') delete q.gest; return { ...q, rates: Object.fromEntries(dates(j).map(d => [d, !q.taxOn ? 0 : own ? n(q.rate) : rateOn(j.area, d)])), dep: c.dep, cancelDays: n(chef(j.chefId)?.cancelDays), balanceDays: n(chef(j.chefId)?.balanceDays) }; };
@@ -85,16 +92,18 @@ const driveHrs = j => minsOf(j).drive * 2 / 60;
 const madeMins = j => { const M = minsOf(j), ms = lines(j).map(l => n(costOf(S.d.menus[l.id], l)?.m) * n(l.q)), sum = ms.reduce((a, b) => a + b, 0); return ms.length && ms.every(x => x > 0) ? sum : Math.max(sum, M.shop + M.cook + M.serve + M.clean); };
 /* A menu that has since become another kind of work says nothing about this booking. */
 const visitOf = j => { const mn = isOrder(j) ? null : menuOf(j); return mn?.service === j.service && mn.cost || null; };
-export const hoursOf = j => j.hours ? n(j.hours) : isOrder(j) ? r2(madeMins(j) / 60 + driveHrs(j)) : n(visitOf(j)?.m) ? r2((n(visitOf(j).m) / 60 + driveHrs(j)) * dates(j).length) : r2((Object.values(minsOf(j)).reduce((a, b) => a + b, 0) + minsOf(j).drive) / 60 * dates(j).length);
+export const hoursOf = j => j.hours ? n(j.hours) : isOrder(j) ? r2(madeMins(j) / 60 + driveHrs(j)) : r2((sized(j.chefId, j.service, visitOf(j), units(j)).m / 60 + driveHrs(j)) * dates(j).length);
 export const partsOf = j => all('receipts').flatMap(r => (r.parts || []).filter(p => p.jobId === j.id).map(p => ({ ...r, amt: n(p.amt) })));
 export const feeOf = p => /card/i.test(p.method) ? n(p.amt) * .029 + .3 : /ACH/.test(p.method) ? Math.min(5, n(p.amt) * .008) : 0;
+/** Hours in a kitchen that costs money, for the whole booking. They shrink or grow with the hours the chef typed. */
+const kitchenHrs = (j, own) => { const t = sized(j.chefId, j.service, own, units(j)), k = dates(j).length, w = Math.min(t.w, t.m) / 60 * k; return !j.hours ? w : t.m ? Math.max(0, n(j.hours) - driveHrs(j) * k) * Math.min(1, t.w / t.m) : 0; };
 export function profit(j0, q = quote(j0)) {
   const j = isOrder(j0) ? { ...j0, quote: q } : j0;
   const own = visitOf(j), split = isOrder(j) || !!own; // a visit counts its menu's own costs once the chef has filled them in
   const c = calc(j, q), real = j.status === 'done', ps = partsOf(j), gr = ps.filter(p => p.cat === 'Groceries').reduce((a, p) => a + p.amt, 0), sup = split ? ps.filter(p => p.cat === 'Supplies').reduce((a, p) => a + p.amt, 0) : 0, ot = ps.filter(p => p.cat !== 'Groceries' && !(split && p.cat === 'Supplies') && !(own && p.cat === 'Other')).reduce((a, p) => a + p.amt, 0);
   const est = j.food === 'host' ? 0 : q.gmode === 'cost' ? n(q.gest) * c.k : groEst(j) * c.k;
   const food = real && gr ? gr : Math.max(gr, est), extra = own ? ps.filter(p => p.cat === 'Other').reduce((a, p) => a + p.amt, 0) : 0, extras = own ? n(own.o) * c.k : 0, other = (real ? ot : Math.max(ot, n(q.helper) * c.k)) + (real && extra ? extra : Math.max(extra, extras));
-  const packs = isOrder(j) ? lines(j).reduce((a, l) => a + n(costOf(S.d.menus[l.id], l)?.k) * n(l.q), 0) : own ? n(own.k) * mealsOf(j) : 0, pack = real && sup ? sup : Math.max(sup, packs), hw = hoursOf(j), power = isOrder(j) ? n(chef(j.chefId)?.run) * Math.max(0, hw - driveHrs(j)) : own ? n(chef(j.chefId)?.run) * n(own.w) / 60 * c.k : 0;
+  const packs = isOrder(j) ? lines(j).reduce((a, l) => a + n(costOf(S.d.menus[l.id], l)?.k) * n(l.q), 0) : own ? n(own.k) * mealsOf(j) : 0, pack = real && sup ? sup : Math.max(sup, packs), hw = hoursOf(j), power = isOrder(j) ? n(chef(j.chefId)?.run) * Math.max(0, hw - driveHrs(j)) : own ? n(chef(j.chefId)?.run) * kitchenHrs(j, own) : 0;
   const miles = isOrder(j) && j.how !== 'delivery' ? 0 : n(j.miles) * 2 * c.k, drive = miles * n(chef(j.chefId)?.mileCost ?? .7), fees = (j.payments || []).filter(p => p.ok).reduce((a, p) => a + feeOf(p), 0);
   const given = c.total ? r2(n(j.credit) * c.sub / c.total) : 0; // the part that was not sales tax
   const net = r2(c.sub - given + c.tip - food - pack - power - other - drive - fees), meals = mealsOf(j);

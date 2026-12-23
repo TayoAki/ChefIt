@@ -1,6 +1,6 @@
 /* The cost calculator, checked against sums done by hand. */
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { amt, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js';
+import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js';
 const c = (n, q, u, pc, pq, pu) => useCost({ n, q, u, pc, pq, pu })?.c;
 test('the same kind of unit is a straight share of the package', () => {
   assert.equal(c('butter', 1.5, 'lb', 5, 1, 'lb'), 7.5); assert.equal(c('butter', 8, 'oz', 5, 1, 'lb'), 2.5); assert.equal(c('butter', 2, 'sticks', 5, 1, 'lb'), 2.5); assert.equal(c('milk', 1, 'cup', 4.8, 1, 'gallon'), .3);
@@ -73,3 +73,12 @@ test('a menu that changed kind does not touch old bookings', () => {
   withState({ d: { chefs, recipes, menus: { m: one }, receipts: {}, jobs: {} } }, () => { const a = M.profit(j); S.d.menus.m = { ...one, cost: undefined }; const b = M.profit(j); assert.equal(a.net, b.net); assert.equal(a.hrs, b.hrs); });
 });
 test('a minimum that already pays the goal is said, not a price rise', () => { const o = { g: 4, food: 5, m: 480, drive: 80, pay: 35, min: 600, travel: 25 }; assert.ok(visitUp({ ...o, p: 40 }).minOk); assert.ok(!visitUp({ ...o, p: 40, pay: 90 }).minOk); assert.ok(!visitUp({ ...o, p: 40, min: 0 }).minOk); });
+
+test('hours follow the size of the group', () => {
+  const own = { g: 40, m: 600, w: 240, o: 0, k: 0, e: 6, sizes: [] }, ch = { c: { ...chefs.c, run: 15, mins: { shop: 60, prep: 60, drive: 30, cook: 120, serve: 60, clean: 60 } } }, mn = c => ({ chefId: 'c', name: 'M', service: 'event', price: 30, recipeIds: [], cost: c });
+  const at = (guests, c = own, o = {}) => withState({ d: { chefs: ch, recipes: {}, menus: { m: mn(c) }, receipts: {}, jobs: {} } }, () => { const j = { id: 'j', chefId: 'c', menuId: 'm', service: 'event', guests, date: '2027-03-05', status: 'booked', payments: [], food: 'chef', ...o }, p = M.profit(j), x = M.visitCost(mn(c), c || {}, {}, guests); if (!o.hours) { assert.ok(Math.abs(p.hrs - x.h) < .011); assert.ok(Math.abs(p.power - x.power) < .01); } return p; });
+  assert.equal(at(40).hrs, 11); assert.equal(at(100).hrs, 17); assert.equal(at(20).hrs, 9); assert.equal(at(100).power, 96); // 4 kitchen hours become 6.4
+  assert.equal(at(100, { ...own, e: 0 }).hrs, 11); assert.equal(at(80, { ...own, e: null }).hrs, 13.5); assert.equal(at(1, { ...own, e: 60 }).hrs, 3.5); // never under a quarter of the usual time
+  assert.equal(at(40, null).hrs, 7); assert.equal(at(80, null).hrs, 8.5); assert.equal(at(100, own, { hours: 9 }).hrs, 9); assert.equal(at(100, own, { hours: 6 }).power, 30); // 5 hours without driving, two fifths in the paid kitchen
+  for (const [a, b] of [['', null], [' ', null], ['ten', null], [null, null], [undefined, null], ['0', 0], [0, 0], ['½', .5], ['5 min', 5], ['.5', .5]]) assert.equal(minsEach(a), b, String(a));
+});
