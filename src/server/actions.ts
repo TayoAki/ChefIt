@@ -9,9 +9,9 @@ import { tellChef, tellClient, tellOwner, e164, askPhone, provePhone, unproved, 
 import { checkout, closeSessions, connect, sendRefunds } from './stripe';
 import { checkLabels, readMenu } from './ai';
 import { amt, useCost } from '../core/cost.js';
-import { withState, chef } from '../core/state.js';
+import { withState, chef, job } from '../core/state.js';
 import { calc, dates, freeze, wip, menuOf, recsOf, quote, thaw, groEst, units, line, lines, isOrder, NOTE } from '../core/maths.js';
-import { risks, riskKeys, passed, detect } from '../core/safety.js';
+import { risks, lineState, riskKeys, passed, detect } from '../core/safety.js';
 import { termLines, what, first, title } from '../core/words.js';
 import { KINDS, TRADE, UNITS, AL, CUIS, EQUIP, CATS, AISLES, COURSES, METHODS, RUNN, TAX, LIVE } from '../core/facts.js';
 import { today, now, addD, cents, m, n, fd, isDate, list, gap, pd, plural, slug as key, r2 } from '../core/util.js';
@@ -88,6 +88,18 @@ async function basket(tx: Tx, chefId: string, raw: any) {
 }
 
 /* ---------- actions ---------- */
+/** The bookings a tick is for: one, or every order on the same shopping trip. */
+const trip = (a: any): string[] => { const ids = Array.isArray(a.ids) && a.ids.length ? [...new Set(a.ids.slice(0, 1000))] : [a.id]; if (!ids.every(isId)) throw new Oops('That is not here any more.', 404); return (ids as string[]).sort(); };
+/** Ticks a line on each booking. A line that waits for a label is refused, or left alone when `skip` is set. On a shared trip, someone who cannot have the item is always left alone. */
+async function tickAll(tx: any, chefId: string, ids: string[], k: string, on: boolean, skip = false) {
+  if (!ids.length) return; for (const x of ids) await lock(tx, x, { chef: chefId });
+  let use = ids;
+  if (k.startsWith('g_') && on) {
+    const rows = (await see(tx, chefId, ids))(() => ids.map(x => ({ x, ...lineState(job(x), k.slice(2)) }))), left = ids.length > 1 || skip ? rows.filter(r => r.g && !r.stop) : rows;
+    if (!skip && left.some(r => r.need)) throw new Oops('Read that label first.'); use = left.filter(r => !r.need).map(r => r.x);
+  }
+  if (use.length) await tx`update booking_private set checks = checks || ${tx.json({ [k]: on })} where booking_id in ${tx(use)}`;
+}
 export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   /* client */
   async book(c, a) {
@@ -480,8 +492,8 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
 
   /* chef: shopping and cooking */
-  async label(c, a) { const id = cook(c), k = key(a.k), st = pick(a.state, ['ok', 'bad'], ''); if (!st) throw new Oops('Pick safe or not safe.'); await change(async tx => { await lock(tx, a.id, { chef: id }); await tx`update booking_private set labels = labels || ${tx.json({ [k]: st })}, checks = checks || ${tx.json({ ['g_' + k]: st === 'ok' })} where booking_id = ${a.id}`; }); return { toast: st === 'ok' ? 'Label checked' : 'Marked unsafe. Pick a swap before you cook.' }; },
-  async check(c, a) { const id = cook(c), k = str(a.k, 80); if (!/^(g_[a-z0-9_]+|r_(shop|prep|drive|cook|serve|clean)\d)$/.test(k)) return; await change(async tx => { await lock(tx, a.id, { chef: id }); if (k.startsWith('g_') && a.on) { const need = (await see(tx, id, a.id))(j => risks(j).may.find((x: any) => 'g_' + x.k === k && x.state !== 'ok')); if (need) throw new Oops('Read that label first.'); } await tx`update booking_private set checks = checks || ${tx.json({ [k]: a.on === true })} where booking_id = ${a.id}`; }); },
+  async label(c, a) { const id = cook(c), k = key(a.k), st = pick(a.state, ['ok', 'bad'], ''); if (!st) throw new Oops('Pick safe or not safe.'); const all_ = [...new Set([a.id, ...trip(a)])].sort(); await change(async tx => { for (const x of all_) await lock(tx, x, { chef: id }); await tx`update booking_private set labels = labels || ${tx.json({ [k]: st })}, checks = checks || ${tx.json({ ['g_' + k]: st === 'ok' })} where booking_id = ${a.id}`; if (st === 'ok') await tickAll(tx, id, all_.filter(x => x !== a.id), 'g_' + k, true, true); }); return { toast: st === 'ok' ? 'Label checked' : 'Marked unsafe. Pick a swap before you cook.' }; },
+  async check(c, a) { const id = cook(c), k = str(a.k, 80); if (!/^(g_[a-z0-9_]+|r_(shop|prep|drive|cook|serve|clean)\d)$/.test(k)) return; await change(tx => tickAll(tx, id, trip(a), k, a.on === true)); },
   async visit(c, a) { const id = cook(c), d = day(a.date); await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (!dates(b).includes(d)) return; const [p] = await tx`select visits from booking_private where booking_id = ${b.id}`, s = new Set(p.visits); a.on ? s.add(d) : s.delete(d); await patchPriv(tx, b.id, { visits: [...s].sort() }); }); },
   async resetg(c, a) { const id = cook(c); await change(async tx => { await lock(tx, a.id, { chef: id }); await patchPriv(tx, a.id, { checks: tx.json({}), labels: tx.json({}) }); }); return { toast: 'Fresh list for the new week' }; },
   async receipt(c, a) {

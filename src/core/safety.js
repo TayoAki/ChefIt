@@ -60,7 +60,7 @@ export function permit(j) {
 const late = o => o.map(b => b.s >= 1440 ? { ...b, d: addD(b.d, 1), s: b.s - 1440, e: b.e - 1440 } : b);
 export function blocks(j, date) {
   const k = stepsOf(j), t = tm(j.time), o = [], add = (w, d, s, len) => len > 0 && o.push({ w, d, s, e: s + len, j });
-  if (isOrder(j)) return orderPlan(j.chefId, j).filter(b => b.j.id === j.id);
+  if (isOrder(j)) return orderPlan(j.chefId, j).filter(b => (b.js || [b.j]).some(x => x.id === j.id)).map(b => ({ ...b, j }));
   // Nobody leaves before 5 am: what does not fit on the day is prep for the days before, at most 10 hours a day.
   const over = isPrep(j) ? 0 : Math.max(0, Math.min(k.cook, 300 - (t - k.cook - k.drive))), cook = k.cook - over, arrive = isPrep(j) ? t : t - cook, dep = arrive - k.drive, end = arrive + cook + k.serve;
   const prep = k.prep + over, ahead = over > 0 || k.shop > 600 || (prep > 0 && dep - prep < 300);
@@ -76,12 +76,26 @@ export function blocks(j, date) {
   add('shop', addD(date, -1), 600, k.shop); add('prep', date, Math.max(0, dep - k.prep), k.prep); add('drive', date, dep, k.drive); add('cook', date, arrive, k.cook); add('serve', date, arrive + k.cook, k.serve); add('clean', date, end, k.clean); return late(o);
 }
 /** Everything on the schedule: each visit, and all orders planned together. */
-export const allBlocks = js => { const os = js.filter(isOrder), ids = new Set(os.map(j => j.id)); return [...js.filter(j => !isOrder(j)).flatMap(j => dates(j).flatMap(d => blocks(j, d))), ...[...new Set(os.map(j => j.chefId))].flatMap(c => orderPlan(c).filter(b => ids.has(b.j.id)))]; };
+export const allBlocks = js => { const os = js.filter(isOrder), ids = new Set(os.map(j => j.id)); return [...js.filter(j => !isOrder(j)).flatMap(j => dates(j).flatMap(d => blocks(j, d))), ...[...new Set(os.map(j => j.chefId))].flatMap(c => orderPlan(c).filter(b => (b.js || [b.j]).some(x => ids.has(x.id))))]; };
 const dayNo = d => { const [y, m, x] = d.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, x) / 864e5); }, dayOf = x => new Date(x * 864e5).toISOString().slice(0, 10);
 /** Plans all of a chef's orders around each other and around the visits. Working back from each pickup, every step takes the latest free time from 7 am to 10 pm, at most 10 hours a day and never on a day off. */
-export function orderPlan(chefId, also) {
+export const orderPlan = (chefId, also) => planned(chefId, also).out;
+/** One shopping trip covers everything the kitchen starts making within this many days after it, so food stays fresh. */
+const TRIP = 3;
+/** The paid orders bought on the same trip as this one, itself included. */
+export const tripOf = j => isOrder(j) && j.status === 'booked' ? (planned(j.chefId, j).trips.find(t => t.some(x => x.id === j.id)) || [j]).filter(x => x.status === 'booked') : [];
+/** What one person's order says about an ingredient: `stop` when they cannot have it as it is, `need` while its label waits to be read. */
+export const lineState = (j, k) => { const K = risks(j), g = groceries(j).find(x => x.k === k), r = K.may.find(x => x.k === k), bad = r?.state === 'bad'; return { g, bad, stop: bad || !!g && K.clash.some(c => c.ing === g.n), need: !!r && r.state !== 'ok' }; };
+/** One list for a whole trip. Each row adds up what is for people who can have the item. `free` are those people, `stop` the ones who need a swap, `read` the next person whose label is unread. */
+export function tripList(js) {
+  const o = {};
+  for (const j of js) for (const g of groceries(j)) { const { bad, stop, need } = lineState(j, g.k), id = g.k + '|' + g.n.toLowerCase() + '|' + g.u, y = o[id] ||= { ...g, for: [] }; y.for.push({ j, q: g.q, c: g.c, got: !!j.checks?.['g_' + g.k], bad, stop, need, has: stop ? g.sc.has.filter(a => (j.allergies || []).includes(a)) : [] }); }
+  const sum = (xs, k) => xs.reduce((a, f) => a + f[k], 0);
+  return Object.values(o).map(y => { const free = y.for.filter(f => !f.stop), left = free.filter(f => !f.got), stop = y.for.filter(f => f.stop && !f.got); return { ...y, free, stop, read: left.find(f => f.need), some: left.length > 0 && left.length < free.length, open: left, q: sum(free, 'q'), c: sum(free, 'c'), left: sum(left, 'q'), done: !left.length && (free.length > 0 || !stop.length) }; }).sort((a, b) => AISLES.indexOf(a.a) - AISLES.indexOf(b.a) || a.n.localeCompare(b.n));
+}
+function planned(chefId, also) {
   const live = j => ['approved', 'booked'].includes(j.status), js = all('jobs', j => j.chefId === chefId && j.id !== also?.id && live(j)); if (also) js.push(also);
-  const off = new Set((chef(chefId)?.blocked || []).map(dayNo)), taken = [], fixed = [], used = {}, out = [], CAP = 600;
+  const off = new Set((chef(chefId)?.blocked || []).map(dayNo)), taken = [], fixed = [], used = {}, out = [], starts = [], CAP = 600;
   const hold = (s, e) => { if (e <= s) return; taken.push({ s, e }); const d = Math.floor(s / 1440); used[d] = (used[d] || 0) + e - s; }, left = d => off.has(d) ? 0 : CAP - (used[d] || 0);
   const put = (j, w, s, e, more = {}) => { const d = Math.floor(s / 1440); out.push({ w, d: dayOf(d), s: s - d * 1440, e: e - d * 1440, j, ...more }); };
   const free = (s, e) => !taken.some(x => x.s < e && x.e > s);
@@ -109,12 +123,18 @@ export function orderPlan(chefId, also) {
     const wait = waitOf(j), many = (w, xs, more = {}) => xs.forEach((x, i) => put(j, w, x.s, x.e, { ...(xs.length > 1 ? { part: [i + 1, xs.length] } : {}), ...(i === xs.length - 1 ? more : {}) }));
     const pack = back(go, k.serve, 120), ready = (pack[0]?.s ?? go) - Math.max(wait, k.clean), make = back(ready, k.cook, 60), done = make.at(-1)?.e ?? ready; many('serve', pack); many('cook', make, wait ? { wait } : {});
     if (k.clean) { const cs = []; for (let need = k.clean, at = done; need > 0; need -= 240) { cs.push(ahead(at, Math.min(240, need))); at = cs.at(-1).e; } many('clean', cs); }
-    if (k.shop) { // 10 am the day before making starts, or as near to it as there is room
-      const d = Math.floor((make[0]?.s ?? ready) / 1440) - 1; let at = 0; if (left(d) >= k.shop) for (let t = 600; !at && t + k.shop <= 1260; t += 15) if (free(d * 1440 + t, d * 1440 + t + k.shop)) at = d * 1440 + t;
-      if (at) { hold(at, at + k.shop); put(j, 'shop', at, at + k.shop); } else many('shop', back((d + 1) * 1440, k.shop, 120, 480, 1260));
-    }
+    starts.push({ j, k, at: make[0]?.s ?? pack[0]?.s ?? go });
   }
-  return out.sort((a, b) => a.d.localeCompare(b.d) || a.s - b.s);
+  // One trip for all orders that start within a few days of each other. Orders already shopped for stay out of the next trip.
+  const groups = []; for (const x of starts.sort((a, b) => a.at - b.at || (a.j.id < b.j.id ? -1 : 1))) { const d = Math.floor(x.at / 1440), got = !!x.j.checks?.r_shop0, g = groups.find(y => y.got === got && d - y.d < TRIP); g ? g.xs.push(x) : groups.push({ d, got, xs: [x] }); }
+  for (const g of groups) {
+    // The longest shop, plus a quarter of each of the others.
+    const each = g.xs.map(x => x.k.shop), top = Math.max(...each), len = each.length < 2 || !top ? top : Math.max(5, Math.round((top + (each.reduce((a, b) => a + b, 0) - top) / 4) / 5) * 5), js = g.xs.map(x => x.j); if (!len) continue;
+    // 10 am the day before making starts, or as near to it as there is room.
+    const d = g.d - 1; let at = 0; if (left(d) >= len) for (let t = 600; !at && t + len <= 1260; t += 15) if (free(d * 1440 + t, d * 1440 + t + len)) at = d * 1440 + t;
+    if (at) { hold(at, at + len); put(js[0], 'shop', at, at + len, { js }); } else { const xs = back(g.d * 1440, len, 240, 480, 1260); xs.forEach((x, i) => put(js[0], 'shop', x.s, x.e, { js, ...(xs.length > 1 ? { part: [i + 1, xs.length] } : {}) })); }
+  }
+  return { out: out.sort((a, b) => a.d.localeCompare(b.d) || a.s - b.s), trips: groups.map(g => g.xs.map(x => x.j)) };
 }
 /* A date is taken once a client has approved it. The dates table holds one row per chef per day, so two clients can never share one. */
 export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && !isOrder(j) && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };

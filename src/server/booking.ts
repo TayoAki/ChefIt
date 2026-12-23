@@ -19,9 +19,9 @@ export async function lock(tx: Tx, id: string, who: { client?: string; chef?: st
   return b;
 }
 /** Everything needed to price one booking, then a synchronous look at it. */
-export async function see(tx: Tx, chefId: string, id: string) {
+export async function see(tx: Tx, chefId: string, id: string | string[]) {
   const d: any = await D.kitchen(tx, chefId, id), tax = await D.tax(tx);
-  return <T>(fn: (j: any) => T, more: any = {}): T => withState({ d: more.d ? { ...d, ...more.d } : d, tax, me: chefId }, () => fn(job(id)));
+  return <T>(fn: (j: any) => T, more: any = {}): T => withState({ d: more.d ? { ...d, ...more.d } : d, tax, me: chefId }, () => fn(job([id].flat()[0])));
 }
 export const say = (tx: Tx, id: string, by: 'client' | 'chef', body: string) => tx`insert into messages (booking_id, by, body) values (${id}, ${by}, ${body.slice(0, 4000)})`;
 

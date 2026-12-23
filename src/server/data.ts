@@ -48,14 +48,14 @@ export async function clientSide(tx: Tx, userId: string, one?: string) {
 }
 
 /** Everything one chef works from, or only what belongs to one booking. */
-export async function kitchen(tx: Tx, chefId: string, one?: string) {
+export async function kitchen(tx: Tx, chefId: string, one?: string | string[]) {
   const [c] = await tx`select ${tx(M.CHEF_COLS)} from chefs where id = ${chefId}`;
   const [x] = await tx`select * from chef_private where chef_id = ${chefId}`;
   const [p] = await tx`select * from chef_pay where chef_id = ${chefId}`;
   const menus = await tx`select * from menus where chef_id = ${chefId} order by created_at`;
   const costs = group(await tx`select * from menu_costs where chef_id = ${chefId}`, 'menu_id');
   const recipes = await tx`select * from recipes where chef_id = ${chefId} and deleted_at is null`;
-  const js = await tx`select * from bookings where chef_id = ${chefId} ${one ? tx`and id = ${one}` : tx``}`;
+  const js = await tx`select * from bookings where chef_id = ${chefId} ${one ? tx`and id in ${tx([one].flat())}` : tx``}`;
   const ids = js.length ? js.map(j => j.id) : ['00000000-0000-0000-0000-000000000000'];
   const priv = group(await tx`select * from booking_private where booking_id in ${tx(ids)}`, 'booking_id');
   const pays = group(await tx`select * from payments where booking_id in ${tx(ids)} order by created_at`, 'booking_id');
