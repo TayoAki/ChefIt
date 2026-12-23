@@ -2,7 +2,7 @@
 import { sql, change } from './db';
 import { see } from './booking';
 import { tellChef, tellClient, tellOwner } from './notify';
-import { calc, balanceDays, dates } from '../core/maths.js';
+import { calc, balanceDays, dates, thisVisit } from '../core/maths.js';
 import { risks } from '../core/safety.js';
 import { title } from '../core/words.js';
 import { today, addD, gap, fd, ft, m, plural } from '../core/util.js';
@@ -12,7 +12,7 @@ export async function daily() {
   const rows = await sql()`select b.id, b.chef_id, b.client_id, b.client_name, b.date, b.status, b.service, b.how, c.name as chef from bookings b join chefs c on c.id = b.chef_id where b.status in ('approved', 'booked') or (b.status = 'done' and b.date >= ${addD(t, -21)})`;
   for (const b of rows) try {
     await change(async tx => {
-      const r = (await see(tx, b.chef_id, b.id))((j: any) => { const c = calc(j); return { c, back: j.refund?.outside, due: addD(j.date, -balanceDays(j)), labels: risks(j).may.filter((x: any) => x.state !== 'ok').length, last: dates(j).at(-1), next: dates(j).find((d: string) => d >= t), signed: j.signed?.at?.slice(0, 10), name: title(j), j }; });
+      const r = (await see(tx, b.chef_id, b.id))((j: any) => { const c = calc(j); return { c, back: j.refund?.outside, due: addD(j.date, -balanceDays(j)), labels: risks(j).may.filter((x: any) => x.state !== 'ok').length, last: dates(j).at(-1), next: [thisVisit(j)].find((d: string) => d >= t), signed: j.signed?.at?.slice(0, 10), name: title(j), j }; });
       const path = '/bookings/' + b.id, mine = '/kitchen/jobs/' + b.id, left = r.c.due > .009 && !r.c.pend && !r.back; // after a refund made inside Stripe the chef decides what is still owed
       if (b.status === 'approved' && !r.c.pend && r.signed && r.signed < t && b.date >= t) await tellClient(tx, b, { key: 'dep1:' + b.id + r.signed, subject: b.service === 'order' ? 'Your order is not paid yet' : 'Your deposit is still due', text: `${m(r.c.dep - r.c.held)} holds ${fd(b.date)} with ${b.chef}.`, path });
       if (b.status === 'booked' && b.service === 'order' && gap(b.date) === 1) await tellClient(tx, b, { key: `ready:${b.id}:${b.date}`, subject: b.how === 'pickup' ? 'Pick up your order tomorrow' : 'Your order comes tomorrow', text: b.how === 'pickup' ? `${r.name} from ${b.chef} is ready tomorrow at ${ft(r.j.time)}.${r.j.address ? ` Pick it up at ${r.j.address}.` : ''}` : `${b.chef} delivers ${r.name} tomorrow at about ${ft(r.j.time)}.`, path });

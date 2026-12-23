@@ -1,6 +1,6 @@
 /* The cost calculator, checked against sums done by hand. */
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import { blocks, orderPlan, allBlocks, tripOf, tripList, groceries } from '../../src/core/safety.js'; import { setClock } from '../../src/core/util.js';
+import { amt, minsEach, sizeUp, useCost, visitUp } from '../../src/core/cost.js'; import { S, withState } from '../../src/core/state.js'; import * as M from '../../src/core/maths.js'; import { blocks, orderPlan, allBlocks, tripOf, tripList, groceries, splitOf } from '../../src/core/safety.js'; import { setClock } from '../../src/core/util.js';
 const T0 = () => new Date('2026-12-22T17:00:00Z'); setClock(T0); // the dates below are all later than this
 const c = (n, q, u, pc, pq, pu) => useCost({ n, q, u, pc, pq, pu })?.c;
 test('the same kind of unit is a straight share of the package', () => {
@@ -144,7 +144,7 @@ test('on a shared list, one person\'s unsafe label never hides or ticks another\
   page([ann, wes], (html, y) => { assert.ok(!/data-ck="[^"]*\|g_/.test(html)); assert.ok(!y.done); assert.match(html, /Not for Nw/); });
   page([bob, wes, cy], html => assert.match(html, /data-lab="b\|/));
 });
-test('dinners, catering and classes join the shared shopping trip', () => {
+test('dinners, catering, classes and meal prep join the shared shopping trip', () => {
   const ing = (n, q) => ({ n, q, u: 'lb', a: 'Dairy', c: 2 }), menu = service => ({ chefId: 'c', name: service, service, price: 60, recipeIds: ['r'] });
   const run = (jobs, fn, blocked = []) => withState({ d: { chefs: { c: { ...chefs.c, blocked, mins: {} } }, receipts: {}, recipes: { r: { chefId: 'c', name: 'Cake', serves: 1, allergens: [], ing: [ing('unsalted butter', 1)] } }, menus: { order: menu('order'), dinner: menu('dinner'), event: menu('event'), class: menu('class'), prep: menu('prep') }, jobs: Object.fromEntries(jobs.map(j => [j.id, j])) } }, fn);
   const o = (id, service, date, x = {}) => ({ id, chefId: 'c', service, status: 'booked', date, time: '18:00', guests: 6, meals: 2, weeks: 1, food: 'chef', client: { name: id }, payments: [], ...(service === 'order' ? { how: 'pickup', items: [{ id: 'order', q: 1, p: 60, x: 1 }] } : { menuId: service }), ...x });
@@ -154,15 +154,33 @@ test('dinners, catering and classes join the shared shopping trip', () => {
     const top = Math.max(...all_.map(j => M.stepsOf(j).shop)), sum = all_.reduce((a, j) => a + M.stepsOf(j).shop, 0); assert.ok(Math.abs(s[0].e - s[0].s - (top + (sum - top) / 4)) <= 3);
     for (const j of all_) { const bs = blocks(j, j.date); assert.equal(bs.filter(b => b.w === 'shop').length, 1); assert.ok(bs.filter(b => b.w !== 'shop').every(b => at(b, 's') >= at(bs.find(x => x.w === 'shop'), 'e'))); assert.ok(bs.every(b => b.j.id === j.id)); } });
   run([all_[0], o('e', 'dinner', '2027-03-07')], () => { assert.equal(ids(all_[0]), 'a'); }); // three days is too long for raw food
-  run([all_[1], o('h', 'dinner', '2027-03-05', { time: '12:00', food: 'host' }), o('p', 'prep', '2027-03-05', { time: '09:00' })], () => { assert.equal(ids(all_[1]), 'b'); assert.equal(ids(o('h', 'dinner', '2027-03-05', { food: 'host' })), ''); });
+  run([all_[1], o('h', 'dinner', '2027-03-05', { time: '12:00', food: 'host' }), o('p', 'prep', '2027-03-05', { time: '09:00' })], () => { assert.equal(ids(all_[1]), 'bp'); assert.equal(ids(o('h', 'dinner', '2027-03-05', { food: 'host' })), ''); });
   const solo = o('s', 'dinner', '2027-03-05'); run([solo], () => { assert.deepEqual(blocks(solo, solo.date).map(b => [b.w, b.d, b.s, b.e]).slice(0, 2), [['shop', '2027-03-04', 600, 660], ['prep', '2027-03-05', 830, 890]]); });
   run([solo], () => { const b = blocks(solo, solo.date)[0]; assert.equal(b.d, '2027-03-03'); }, ['2027-03-04']);
   run([{ ...solo, checks: { r_shop0: true } }, all_[0]], () => assert.equal(ids(all_[0]), 'a'));
+  // A plan of three weeks: each visit has its own trip, and the list is for the next one.
+  const plan = (x = {}) => o('p', 'prep', '2027-03-05', { weeks: 3, time: '10:00', guests: 2, meals: 10, ...x }), w2 = o('z', 'order', '2027-03-12'), w1 = o('y', 'dinner', '2027-03-05');
+  run([plan(), w1, w2], () => { const s = shops([plan(), w1, w2]); assert.deepEqual(s.map(b => [b.d, b.js.map(j => j.id).sort().join('')]), [['2027-03-04', 'py'], ['2027-03-11', 'pz'], ['2027-03-18', 'p']]); assert.equal(ids(plan()), 'py'); assert.equal(ids(w2), 'z'); // week 2 joins later
+    for (const d of ['2027-03-05', '2027-03-12', '2027-03-19']) assert.equal(blocks(plan(), d).filter(b => b.w === 'shop').length, 1); assert.equal(blocks(plan(), '2027-03-12').find(b => b.w === 'shop').d, '2027-03-11'); assert.deepEqual(s[1].on.map(x => x.now).sort(), [false, true]); });
+  const done1 = plan({ visits: ['2027-03-05'] }); run([done1, w2], () => { assert.equal(M.thisVisit(done1), '2027-03-12'); assert.equal(ids(done1), 'pz'); assert.equal(ids(w2), 'pz'); });
+  setClock(() => new Date('2027-03-10T15:00:00Z')); run([plan(), w2], () => { assert.equal(M.weekOf(plan()), 1); assert.equal(ids(w2), 'pz'); }); setClock(T0); // a visit nobody marked is over all the same
+  const when = (iso, fn) => { setClock(() => new Date(iso)); try { fn(); } finally { setClock(T0); } }, late = plan({ time: '21:30' });
+  when('2027-03-06T05:10:00Z', () => assert.equal(M.thisVisit(late), '2027-03-05')); // ten past midnight in New York: still cleaning up
+  when('2027-03-06T15:00:00Z', () => { assert.equal(M.thisVisit(late), '2027-03-12'); assert.equal(M.thisVisit(plan({ wk: '2027-03-05' })), '2027-03-05'); }); // a page left open keeps the week it was loaded for
+  when('2027-03-25T15:00:00Z', () => assert.equal(M.thisVisit(plan()), '2027-03-19')); // over and never marked: stays on the last visit
+  when('2027-03-19T23:00:00Z', () => { for (const visits of [['2027-03-12', '2027-03-19'], ['2027-03-05', '2027-03-19']]) assert.equal(M.thisVisit(plan({ visits })), '2027-03-19'); }); // an old visit nobody marked never comes back
+  when('2027-03-06T17:00:00Z', () => {
+    for (const s1 of ['booked', 'done']) for (const s2 of ['booked', 'done']) { const a = o('a', 'order', '2027-03-05', { time: '18:00', status: s1, checks: { r_shop0: true } }), b = o('b', 'dinner', '2027-03-05', { status: s2, checks: { r_shop0: true } }); run([a, b], () => { for (const x of [a, b]) assert.equal(splitOf(x).map(y => y.id).sort().join(''), 'ab', s1 + s2); }); }
+    const a = plan({ time: '17:00', visits: ['2027-03-05'] }), b = o('y', 'dinner', '2027-03-05', { checks: { r_shop0: true } }); run([a, b], () => { for (const x of [a, b]) assert.equal(splitOf(x).map(y => y.id).sort().join(''), 'py'); }, [6, 7, 8, 9, 10, 11].map(x => '2027-03-' + String(x).padStart(2, '0')));
+  });
+  const over = plan({ weeks: 1, visits: ['2027-03-05'] }), eve = o('v', 'order', '2027-03-05', { time: '20:00' }); run([over, eve], () => assert.equal(ids(eve), 'v')); // a finished visit needs no more shopping
+  const six = plan({ time: '17:00' }); run([six], () => { const v = blocks(six, '2027-03-05').at(-1), w = blocks(six, '2027-03-12').find(b => b.w === 'shop'); assert.ok(w.d > v.d || (w.d === v.d && w.s >= v.e), 'next week is bought after this visit'); }, [6, 7, 8, 9, 10, 11].map(x => '2027-03-' + String(x).padStart(2, '0')));
+  when('2027-03-05T23:00:00Z', () => { const a = plan({ visits: ['2027-03-05'] }), b = o('b', 'order', '2027-03-06', { time: '20:00', checks: { r_shop0: true } }); run([a, b], () => assert.equal(splitOf(b).map(x => x.id).sort().join(''), 'bp')); }); // a receipt added after the visit is still split
   const dn = (id, date, x) => o(id, 'dinner', date, x), day = j => blocks(j, j.date).find(b => b.w === 'shop').d;
   const p = o('p', 'order', '2027-03-09', { time: '20:00' }), q = dn('q', '2027-03-10'); run([p, q], () => { assert.equal(day(p), '2027-03-04'); assert.equal(day(q), '2027-03-09'); assert.equal(ids(q), 'q'); }, ['2027-03-05', '2027-03-06', '2027-03-07', '2027-03-08']); // days off never make a dinner's food old
   setClock(() => new Date('2027-03-05T15:00:00Z')); try {
     const tonight = dn('t', '2027-03-05'), next = dn('n', '2027-03-06'), cake = o('k', 'order', '2027-03-07', { time: '10:00' }), old = dn('l', '2027-03-04'); run([tonight, next, cake, old], () => { assert.equal(day(tonight) < '2027-03-05', true); assert.equal(day(next), '2027-03-05'); assert.equal(ids(next), 'kn'); assert.ok(!ids(tonight).includes('n')); });
   } finally { setClock(T0); }
-  let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n; const K = ['order', 'dinner', 'event', 'class'];
+  let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n; const K = ['order', 'dinner', 'event', 'class', 'prep'];
   for (let t = 0; t < 150; t++) { const js = Array.from({ length: 1 + rnd(8) }, (_, i) => o('j' + i, K[rnd(4)], '2027-03-' + String(5 + rnd(12)).padStart(2, '0'), { time: String(9 + rnd(10)).padStart(2, '0') + ':00', guests: 2 + rnd(80) })); run(js, () => { const s = shops(js); for (const j of js) { const mine = s.filter(b => b.js.some(x => x.id === j.id)); assert.ok(mine.length, 'lost'); const rest = blocks(j, j.date).filter(b => b.w !== 'shop'); assert.ok(Math.max(...mine.map(b => at(b, 'e'))) <= Math.min(...rest.map(b => at(b, 's'))), 'shops too late ' + JSON.stringify([j, mine.map(b => [b.d, b.s, b.e]), rest.map(b => [b.w, b.d, b.s])])); if (mine[0].js.length > 1 && j.service !== 'order') assert.ok((Date.parse(rest[0].d) - Date.parse(mine.at(-1).d)) / 864e5 <= 2 || mine[0].js[0].id === j.id, 'food too old'); } }, Array.from({ length: rnd(5) }, () => '2027-03-' + String(3 + rnd(14)).padStart(2, '0'))); }
 });

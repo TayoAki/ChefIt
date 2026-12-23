@@ -1,5 +1,6 @@
 /** Turns database rows (whole cents, real timestamps) into the records the screens draw (dollars, Atlanta time) and back. */
 import { atl, cents } from '../core/util.js';
+import { isPrep, thisVisit, weekOf } from '../core/maths.js';
 
 const d = (v: number | null | undefined) => (v == null ? v : v / 100);
 export const QUOTE_MONEY = ['price', 'min', 'travel', 'helper', 'rush', 'discount', 'gest', 'cover', 'dep'];
@@ -18,6 +19,8 @@ export const chefOut = (r: any, x: any = {}, p: any = {}) => ({
   ...(x.chef_id ? { target: d(x.target_cents), run: d(x.run_cents), mileCost: d(x.mile_cents), mins: x.mins, phone: x.phone, smsOk: x.sms_ok, pickupAt: x.pickup_at, stripe: x.stripe_account ? (x.stripe_ready ? 'ready' : 'started') : '' } : {}),
   ...(p.chef_id ? { pay: p.pay, payLink: p.pay_link, card: p.card } : {}),
 });
+/** Ticks and label checks are for one visit of a meal prep plan, kept by its date. When another visit comes up, or the plan moves, they no longer count, so every packet is read again. */
+export const ticksOf = (j: any, p: any) => { const { wk, ...checks } = p.checks || {}, day = thisVisit(j), live = !isPrep(j) || (wk ? wk === day : weekOf(j) === 0); return { ...(isPrep(j) ? { wk: day } : {}), ...(live ? { labels: p.labels, checks } : { labels: {}, checks: {} }) }; };
 export const menuOut = (r: any, k?: any) => ({ ...(k ? { cost: { k: d(k.pack_cents), m: k.mins, g: k.usual, o: d(k.other_cents), w: k.kitchen_mins, e: k.each_mins, t: k.wait_mins, sizes: k.sizes.map((z: any) => ({ ...z, k: z.k / 100 })) } } : {}), chefId: r.chef_id, name: r.name, desc: r.descr, service: r.service, price: d(r.price_cents), recipeIds: r.recipe_ids, dishes: r.dishes, img: r.img, photo: r.photo, hidden: r.hidden, unit: r.unit, sizes: (r.sizes || []).map((z: any) => ({ ...z, p: z.p / 100 })), flavors: r.flavors || [], minQty: r.min_qty });
 export const ingOut = (a: any[]) => a.map(({ c, pc, ...i }) => ({ ...i, c: (c || 0) / 100, ...(pc ? { pc: pc / 100 } : {}) }));
 export const ingIn = (a: any[]) => a.map(({ c, pc, ...i }) => ({ ...i, c: cents(c), ...(pc ? { pc: cents(pc) } : {}) }));
@@ -38,6 +41,6 @@ export function bookingOut(r: any, o: { priv?: any; pays?: any[]; signed?: any }
     payments: pays.filter(x => x.kind !== 'refund' && ['pending', 'received'].includes(x.status)).map(x => ({ id: x.id, kind: x.kind, amt: x.cents / 100, method: x.method, at: atl(x.settled_at || x.created_at), ok: x.status === 'received', card: !!x.stripe_session, ...(sent(x.id) ? { back: sent(x.id) } : {}) })),
     credit: back.filter(x => x.credit).reduce((a, x) => a + x.cents, 0) / 100,
     refund: back.length ? { amt: back.reduce((a, x) => a + x.cents, 0) / 100, due: back.filter(x => x.status !== 'received').reduce((a, x) => a + x.cents, 0) / 100, outside: back.some(x => !x.credit && x.method === 'Refunded in Stripe'), done: back.every(x => x.status === 'received'), manual: back.filter(x => x.status !== 'received' && !x.stripe_intent).reduce((a, x) => a + x.cents, 0) / 100 } : null,
-    ...(p ? { miles: p.miles ?? '', hours: p.hours, draft: p.draft ? { ...p.draft, quote: quoteOut(p.draft.quote) } : null, labels: p.labels, checks: p.checks, aiFlags: p.ai_flags, aiChecked: p.ai_checked ? atl(p.ai_checked) : '', blindOk: p.draft?.blindOk ?? p.blind_ok, sentFor: p.sent_for, visits: p.visits, rebooked: p.rebooked, archived: p.archived } : {}),
+    ...(p ? { miles: p.miles ?? '', hours: p.hours, draft: p.draft ? { ...p.draft, quote: quoteOut(p.draft.quote) } : null, ...ticksOf({ service: r.service, date: r.date, weeks: r.weeks, visits: p.visits || [] }, p), aiFlags: p.ai_flags, aiChecked: p.ai_checked ? atl(p.ai_checked) : '', blindOk: p.draft?.blindOk ?? p.blind_ok, sentFor: p.sent_for, visits: p.visits, rebooked: p.rebooked, archived: p.archived } : {}),
   };
 }

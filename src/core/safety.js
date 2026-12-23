@@ -2,7 +2,7 @@
 import { n, tm, addD, slug, list, gap, pd, today, now } from './util.js';
 import { scan, AISLES } from './facts.js';
 import { S, all, chef } from './state.js';
-import { isPrep, isOrder, lines, dates, stepsOf, waitOf, menuOf, recsOf, factor, pay } from './maths.js';
+import { isPrep, isOrder, lines, dates, stepsOf, waitOf, menuOf, recsOf, factor, pay, thisVisit } from './maths.js';
 export const detect = r => { const s = new Set(r.allergens || []); for (const i of r.ing || []) for (const a of scan(i).has) s.add(a); return [...s]; };
 export const allergyText = j => [...(j.allergies || []), ...String(j.other || '').split(/[,;]+/)].map(x => x.trim()).filter(Boolean);
 export const otherAl = j => String(j.other || '').toLowerCase().split(/[,;]+|\band\b/).map(s => s.trim()).filter(s => s.length > 2);
@@ -58,12 +58,14 @@ export function permit(j) {
 }
 /** A step that starts after midnight belongs to the next day. */
 const late = o => o.map(b => b.s >= 1440 ? { ...b, d: addD(b.d, 1), s: b.s - 1440, e: b.e - 1440 } : b);
-/** Bookings whose groceries can be bought with others: orders, and single visits where the chef buys the food. Weekly meal prep restarts its list each week, so it keeps its own. */
-const shares = j => isOrder(j) || (!isPrep(j) && j.food !== 'host');
+/** Bookings whose groceries can be bought with others: orders, and visits where the chef buys the food. */
+const shares = j => isOrder(j) || j.food !== 'host';
+/** Is this booking on a shopping trip, and for this visit when a day is given? */
+const onTrip = (b, id, date) => b.on ? b.on.some(x => x.id === id && (!date || x.date === date)) : b.j.id === id;
 const inOrder = o => o.sort((a, b) => a.d.localeCompare(b.d) || a.s - b.s);
 export function blocks(j, date) {
   if (!shares(j)) return visitBlocks(j, date);
-  const mine = orderPlan(j.chefId, j).filter(b => (b.js || [b.j]).some(x => x.id === j.id)).map(b => ({ ...b, j }));
+  const mine = orderPlan(j.chefId, j).filter(b => onTrip(b, j.id, isOrder(j) ? '' : date)).map(b => ({ ...b, j }));
   return isOrder(j) ? mine : inOrder([...visitBlocks(j, date).filter(b => b.w !== 'shop'), ...mine]);
 }
 /** One visit on its own, with shopping the day before. */
@@ -84,15 +86,20 @@ function visitBlocks(j, date) {
   add('shop', addD(date, -1), 600, k.shop); add('prep', date, Math.max(0, dep - k.prep), k.prep); add('drive', date, dep, k.drive); add('cook', date, arrive, k.cook); add('serve', date, arrive + k.cook, k.serve); add('clean', date, end, k.clean); return late(o);
 }
 /** Everything on the schedule: each visit, all orders planned together, and the shopping trips they share. */
-export const allBlocks = js => { const ids = new Set(js.map(j => j.id)); return [...js.filter(j => !isOrder(j)).flatMap(j => dates(j).flatMap(d => visitBlocks(j, d).filter(b => b.w !== 'shop' || !shares(j)))), ...[...new Set(js.map(j => j.chefId))].flatMap(c => orderPlan(c).filter(b => (b.js || [b.j]).some(x => ids.has(x.id))))]; };
+export const allBlocks = js => { const ids = new Set(js.map(j => j.id)); return [...js.filter(j => !isOrder(j)).flatMap(j => dates(j).flatMap(d => visitBlocks(j, d).filter(b => b.w !== 'shop' || !shares(j)))), ...[...new Set(js.map(j => j.chefId))].flatMap(c => orderPlan(c).filter(b => b.on ? b.on.some(x => ids.has(x.id)) : ids.has(b.j.id)))]; };
 const dayNo = d => { const [y, m, x] = d.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, x) / 864e5); }, dayOf = x => new Date(x * 864e5).toISOString().slice(0, 10);
 /** Plans all of a chef's orders around each other and around the visits. Working back from each pickup, every step takes the latest free time from 7 am to 10 pm, at most 10 hours a day and never on a day off. */
 /** Every step of the orders, and every shared shopping trip. */
 export const orderPlan = (chefId, also) => planned(chefId, also).out;
 /** One shopping trip covers orders the kitchen starts making within three days after it, and visits within two, because they often need raw meat or fish. */
 const TRIP = j => isOrder(j) ? 3 : 2;
-/** The paid bookings bought on the same trip as this one, itself included. */
-export const tripOf = j => shares(j) && j.status === 'booked' ? (planned(j.chefId, j).trips.find(t => t.some(x => x.id === j.id)) || [j]).filter(x => x.status === 'booked') : [];
+/** The paid bookings bought on the same trip as this one, itself included. A later week of a meal prep plan joins once the visit before it is over, because its list still holds the earlier week until then. */
+export const tripOf = j => shares(j) && j.status === 'booked' ? (planned(j.chefId, j).trips.find(t => t.xs.some(x => x.j.id === j.id && x.date === thisVisit(j)))?.xs || [{ j, date: thisVisit(j) }]).filter(x => x.j.status === 'booked' && x.date === thisVisit(x.j) && !(x.j.visits || []).includes(x.date)).map(x => x.j) : [];
+/** Who a receipt is shared with: this visit's trip once its shopping is ticked, else the last trip whose day has come, else the one being planned. */
+export const splitOf = j => {
+  if (!shares(j)) return []; const ts = planned(j.chefId, j, true).trips, mine = (t, d) => t.xs.some(x => x.j.id === j.id && (!d || x.date === d));
+  const t = (j.checks?.r_shop0 && ts.find(t => mine(t, thisVisit(j)))) || ts.filter(t => t.d <= dayNo(today()) && mine(t)).at(-1); return t ? t.xs.map(x => x.j).filter(x => ['booked', 'done'].includes(x.status)) : tripOf(j);
+};
 /** What one person's order says about an ingredient: `stop` when they cannot have it as it is, `need` while its label waits to be read. */
 export const lineState = (j, k) => { const K = risks(j), g = groceries(j).find(x => x.k === k), r = K.may.find(x => x.k === k), bad = r?.state === 'bad'; return { g, bad, stop: bad || !!g && K.clash.some(c => c.ing === g.n), need: !!r && r.state !== 'ok' }; };
 /** One list for a whole trip. Each row adds up what is for people who can have the item. `free` are those people, `stop` the ones who need a swap, `read` the next person whose label is unread. */
@@ -102,10 +109,12 @@ export function tripList(js) {
   const sum = (xs, k) => xs.reduce((a, f) => a + f[k], 0);
   return Object.values(o).map(y => { const free = y.for.filter(f => !f.stop), left = free.filter(f => !f.got), stop = y.for.filter(f => f.stop && !f.got); return { ...y, free, stop, read: left.find(f => f.need), some: left.length > 0 && left.length < free.length, open: left, q: sum(free, 'q'), c: sum(free, 'c'), left: sum(left, 'q'), done: !left.length && (free.length > 0 || !stop.length) }; }).sort((a, b) => AISLES.indexOf(a.a) - AISLES.indexOf(b.a) || a.n.localeCompare(b.n));
 }
-function planned(chefId, also) {
-  const live = j => ['approved', 'booked'].includes(j.status), js = all('jobs', j => j.chefId === chefId && j.id !== also?.id && live(j)); if (also) js.push(also);
+/** `past` adds finished bookings from the last two months, to see who an earlier trip was for. */
+function planned(chefId, also, past = false) {
+  const live = j => ['approved', 'booked'].includes(j.status) || (past && j.status === 'done' && dates(j).some(d => Math.abs(dayNo(d) - dayNo(today())) < 60)), js = all('jobs', j => j.chefId === chefId && j.id !== also?.id && live(j)); if (also) js.push(also);
   const off = new Set((chef(chefId)?.blocked || []).map(dayNo)), taken = [], fixed = [], used = {}, out = [], starts = [], CAP = 600;
   const hold = (s, e) => { if (e <= s) return; taken.push({ s, e }); const d = Math.floor(s / 1440); used[d] = (used[d] || 0) + e - s; }, left = d => off.has(d) ? 0 : CAP - (used[d] || 0);
+  const got = (j, d) => { const next = thisVisit(j); return (j.visits || []).includes(d) || (d === next ? !!j.checks?.r_shop0 : d < next); }; // earlier weeks are done, later ones still to buy
   const put = (j, w, s, e, more = {}) => { const d = Math.floor(s / 1440); out.push({ w, d: dayOf(d), s: s - d * 1440, e: e - d * 1440, j, ...more }); };
   const free = (s, e) => !taken.some(x => x.s < e && x.e > s);
   // The latest free time that ends by `end`, in pieces of at least `min` minutes when it does not fit in one go.
@@ -125,7 +134,7 @@ function planned(chefId, also) {
   const ahead = (start, len) => { for (let t = start, i = 0; i < 2000; i++, t += 5) { const d = Math.floor(t / 1440); if (!off.has(d) && t >= d * 1440 + 420 && t + len <= d * 1440 + 1380 && free(t, t + len)) { hold(t, t + len); return { s: t, e: t + len }; } } hold(start, start + len); return { s: start, e: start + len }; };
   for (const j of js.filter(x => !isOrder(x))) for (const d of dates(j)) {
     const bs = visitBlocks(j, d), abs = b => ({ s: dayNo(b.d) * 1440 + b.s, e: dayNo(b.d) * 1440 + b.e }), work = shares(j) ? bs.filter(b => b.w !== 'shop') : bs;
-    if (shares(j)) starts.push({ j, k: stepsOf(j), at: work.length ? abs(work[0]).s : dayNo(d) * 1440 + tm(j.time), alone: bs.filter(b => b.w === 'shop').map(abs) });
+    if (shares(j)) starts.push({ j, date: d, got: got(j, d), after: d > j.date ? abs(bs.at(-1) || { d, s: 0, e: 0 }).e - 7 * 1440 : 0, k: stepsOf(j), at: work.length ? abs(work[0]).s : dayNo(d) * 1440 + tm(j.time), alone: bs.filter(b => b.w === 'shop').map(abs) });
     for (const b of work) { const s = dayNo(b.d) * 1440 + b.s, e = dayNo(b.d) * 1440 + b.e; hold(s, e); if (['drive', 'cook', 'serve'].includes(b.w)) fixed.push({ s, e }); }
   }
   const os = js.filter(isOrder).map(j => { const k = stepsOf(j), due = dayNo(j.date) * 1440 + tm(j.time); return { j, k, due, go: due - k.drive }; }).sort((a, b) => b.go - a.go || (a.j.id < b.j.id ? -1 : 1));
@@ -136,27 +145,31 @@ function planned(chefId, also) {
     const wait = waitOf(j), many = (w, xs, more = {}) => xs.forEach((x, i) => put(j, w, x.s, x.e, { ...(xs.length > 1 ? { part: [i + 1, xs.length] } : {}), ...(i === xs.length - 1 ? more : {}) }));
     const pack = back(go, k.serve, 120), ready = (pack[0]?.s ?? go) - Math.max(wait, k.clean), make = back(ready, k.cook, 60), done = make.at(-1)?.e ?? ready; many('serve', pack); many('cook', make, wait ? { wait } : {});
     if (k.clean) { const cs = []; for (let need = k.clean, at = done; need > 0; need -= 240) { cs.push(ahead(at, Math.min(240, need))); at = cs.at(-1).e; } many('clean', cs); }
-    starts.push({ j, k, at: make[0]?.s ?? pack[0]?.s ?? go });
+    starts.push({ j, date: j.date, got: got(j, j.date), k, at: make[0]?.s ?? pack[0]?.s ?? go });
   }
   // Trips are made one at a time, earliest work first. Each picks its real day, then takes along whatever is still fresh when its work starts.
   const groups = [], now_ = dayNo(today()), dayAt = x => Math.floor(x.at / 1440), minsFor = xs => { const each = xs.map(x => x.k.shop), top = Math.max(...each); return each.length < 2 || !top ? top : Math.max(5, Math.round((top + (each.reduce((p, q) => p + q, 0) - top) / 4) / 5) * 5); }; // the longest shop, plus a quarter of each of the others
   // 10 am if it is free, then later that day, then earlier.
-  const slot = (d, len) => { if (left(d) < len) return -1; for (const [from, to] of [[600, 1260], [480, 600 + len]]) for (let t = from; t + len <= to; t += 15) if (free(d * 1440 + t, d * 1440 + t + len)) return d * 1440 + t; return -1; };
-  const trip = (xs, s, e, more = {}) => { hold(s, e); put(xs[0].j, 'shop', s, e, { js: xs.map(x => x.j), ...more }); }, parts = (xs, ps) => ps.forEach((p, i) => trip(xs, p.s, p.e, ps.length > 1 ? { part: [i + 1, ps.length] } : {}));
+  const slot = (d, len, after = 0) => { if (left(d) < len) return -1; for (const [from, to] of [[600, 1260], [480, 600 + len]]) for (let t = from; t + len <= to; t += 15) if (d * 1440 + t >= after && free(d * 1440 + t, d * 1440 + t + len)) return d * 1440 + t; return -1; };
+  // No free day since the visit before: shop that same morning, as late as it fits before the work starts.
+  const morning = (x, len) => { const d = dayAt(x) * 1440; if (left(dayAt(x)) >= len) for (let t = Math.floor((x.at - d - len) / 15) * 15; t >= 420; t -= 15) if (d + t >= x.after && free(d + t, d + t + len)) return d + t; return -1; };
+  const since = xs => Math.max(0, ...xs.map(x => x.after || 0)); // a weekly plan shops again only after the visit before
+  const trip = (xs, s, e, more = {}) => { const g = groups.at(-1); if (!more.part || more.part[0] === 1) g.d = Math.floor(s / 1440); hold(s, e); put(xs[0].j, 'shop', s, e, { js: xs.map(x => x.j), on: xs.map(x => ({ id: x.j.id, date: x.date, now: x.date === thisVisit(x.j) })), ...more }); }, parts = (xs, ps) => ps.forEach((p, i) => trip(xs, p.s, p.e, ps.length > 1 ? { part: [i + 1, ps.length] } : {}));
   const wait_ = starts.sort((p, q) => p.at - q.at || (p.j.id < q.j.id ? -1 : 1));
   while (wait_.length) {
-    const x = wait_.shift(), got = !!x.j.checks?.r_shop0, own = x.alone?.length && x.alone.every(p => free(p.s, p.e) && !off.has(Math.floor(p.s / 1440))) ? x.alone : null;
-    let d = dayAt(x) - 1; const last = d - 30; while (d > last && slot(d, x.k.shop) < 0) d--; const fits = d > last;
+    const x = wait_.shift(), got = x.got, own = x.alone?.length && x.alone.every(p => p.s >= (x.after || 0) && free(p.s, p.e) && !off.has(Math.floor(p.s / 1440))) ? x.alone : null;
+    let d = dayAt(x) - 1; const last = d - 30; while (d > last && slot(d, x.k.shop, x.after) < 0) d--; const fits = d > last;
     // What is already shopped for stays out of the next trip, and nothing new joins a trip whose day has passed.
-    const mates = fits ? wait_.filter(y => !!y.j.checks?.r_shop0 === got && dayAt(y) - d <= TRIP(y.j) && (got || d >= now_ || dayAt(y) <= now_)) : [];
-    while (mates.length && slot(d, minsFor([x, ...mates])) < 0) mates.pop(); // too much for one day: the latest work goes on the next trip
-    const xs = [x, ...mates], len = minsFor(xs); for (const y of mates) wait_.splice(wait_.indexOf(y), 1); groups.push({ xs });
+    const mates = fits ? wait_.filter(y => y.got === got && dayAt(y) - d <= TRIP(y.j) && (got || d >= now_ || dayAt(y) <= now_)) : [];
+    while (mates.length && slot(d, minsFor([x, ...mates]), since([x, ...mates])) < 0) mates.pop(); // too much for one day: the latest work goes on the next trip
+    const xs = [x, ...mates], len = minsFor(xs); for (const y of mates) wait_.splice(wait_.indexOf(y), 1); const g = { xs, d: fits ? d : dayAt(x) - 1 }; groups.push(g);
     if (!len) continue;
     if (!mates.length && own) parts(xs, own);
-    else if (fits) { const at = slot(d, len); trip(xs, at, at + len); }
+    else if (fits) { const at = slot(d, len, since(xs)); trip(xs, at, at + len); }
+    else if (x.after && morning(x, len) >= 0) { const at = morning(x, len); trip(xs, at, at + len); }
     else parts(xs, back(dayAt(x) * 1440, len, 240, 480, 1260));
   }
-  return { out: inOrder(out), trips: groups.map(g => g.xs.map(x => x.j)) };
+  return { out: inOrder(out), trips: groups };
 }
 /* A date is taken once a client has approved it. The dates table holds one row per chef per day, so two clients can never share one. */
 export const busy = (chefId, date, skip) => { const c = chef(chefId); if (c?.blocked?.includes(date)) return 'blocked'; const hit = all('jobs', j => j.chefId === chefId && !isOrder(j) && j.id !== skip && (['approved', 'booked'].includes(j.status) || (['quoted', 'changes'].includes(j.status) && (pay(j, true) > 0 || pay(j, false) > 0))) && dates(j).includes(date))[0]; if (hit) return hit; const t = S.d.dates[chefId]?.[date]; return t && t !== skip ? 'taken' : undefined; };

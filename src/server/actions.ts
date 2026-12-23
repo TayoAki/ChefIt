@@ -10,7 +10,7 @@ import { checkout, closeSessions, connect, sendRefunds } from './stripe';
 import { checkLabels, readMenu } from './ai';
 import { amt, useCost } from '../core/cost.js';
 import { withState, chef, job } from '../core/state.js';
-import { calc, dates, freeze, wip, menuOf, recsOf, quote, thaw, groEst, units, line, lines, isOrder, NOTE } from '../core/maths.js';
+import { calc, dates, freeze, wip, menuOf, recsOf, quote, thaw, groEst, units, line, lines, isOrder, isPrep, thisVisit, weekOf, NOTE } from '../core/maths.js';
 import { risks, lineState, riskKeys, passed, detect } from '../core/safety.js';
 import { termLines, what, first, title } from '../core/words.js';
 import { KINDS, TRADE, UNITS, AL, CUIS, EQUIP, CATS, AISLES, COURSES, METHODS, RUNN, TAX, LIVE } from '../core/facts.js';
@@ -90,9 +90,15 @@ async function basket(tx: Tx, chefId: string, raw: any) {
 /* ---------- actions ---------- */
 /** The bookings a tick is for: one, or every order on the same shopping trip. */
 const trip = (a: any): string[] => { const ids = Array.isArray(a.ids) && a.ids.length ? [...new Set(a.ids.slice(0, 1000))] : [a.id]; if (!ids.every(isId)) throw new Oops('That is not here any more.', 404); return (ids as string[]).sort(); };
+/** Before a tick is saved on a meal prep plan, clear what was ticked for another visit. `seen` is the visit the screen was showing. */
+async function thisWeek(tx: any, id: string, seen?: any) {
+  const [r] = await tx`select b.service, b.date, b.weeks, p.visits, p.checks from bookings b join booking_private p on p.booking_id = b.id where b.id = ${id}`; if (!r || !isPrep(r)) return;
+  const wk = thisVisit(r), had = r.checks.wk; if (seen && seen !== wk) throw new Oops('A new week has started. Look at the list again.', 409);
+  if (!had && weekOf(r) === 0) await tx`update booking_private set checks = checks || ${tx.json({ wk })} where booking_id = ${id}`; else if (had !== wk) await tx`update booking_private set checks = ${tx.json({ wk })}, labels = '{}' where booking_id = ${id}`;
+}
 /** Ticks a line on each booking. A line that waits for a label is refused, or left alone when `skip` is set. On a shared trip, someone who cannot have the item is always left alone. */
-async function tickAll(tx: any, chefId: string, ids: string[], k: string, on: boolean, skip = false) {
-  if (!ids.length) return; for (const x of ids) await lock(tx, x, { chef: chefId });
+async function tickAll(tx: any, chefId: string, ids: string[], k: string, on: boolean, wks: any = {}, skip = false) {
+  if (!ids.length) return; for (const x of ids) { await lock(tx, x, { chef: chefId }); await thisWeek(tx, x, wks?.[x]); }
   let use = ids;
   if (k.startsWith('g_') && on) {
     const rows = (await see(tx, chefId, ids))(() => ids.map(x => ({ x, ...lineState(job(x), k.slice(2)) }))), left = ids.length > 1 || skip ? rows.filter(r => r.g && !r.stop) : rows;
@@ -492,8 +498,8 @@ export const ACTIONS: Record<string, (c: Ctx, a: Args) => Promise<Out>> = {
   },
 
   /* chef: shopping and cooking */
-  async label(c, a) { const id = cook(c), k = key(a.k), st = pick(a.state, ['ok', 'bad'], ''); if (!st) throw new Oops('Pick safe or not safe.'); const all_ = [...new Set([a.id, ...trip(a)])].sort(); await change(async tx => { for (const x of all_) await lock(tx, x, { chef: id }); await tx`update booking_private set labels = labels || ${tx.json({ [k]: st })}, checks = checks || ${tx.json({ ['g_' + k]: st === 'ok' })} where booking_id = ${a.id}`; if (st === 'ok') await tickAll(tx, id, all_.filter(x => x !== a.id), 'g_' + k, true, true); }); return { toast: st === 'ok' ? 'Label checked' : 'Marked unsafe. Pick a swap before you cook.' }; },
-  async check(c, a) { const id = cook(c), k = str(a.k, 80); if (!/^(g_[a-z0-9_]+|r_(shop|prep|drive|cook|serve|clean)\d)$/.test(k)) return; await change(tx => tickAll(tx, id, trip(a), k, a.on === true)); },
+  async label(c, a) { const id = cook(c), k = key(a.k), st = pick(a.state, ['ok', 'bad'], ''); if (!st) throw new Oops('Pick safe or not safe.'); const all_ = [...new Set([a.id, ...trip(a)])].sort(); await change(async tx => { for (const x of all_) await lock(tx, x, { chef: id }); await thisWeek(tx, a.id, a.wks?.[a.id]); await tx`update booking_private set labels = labels || ${tx.json({ [k]: st })}, checks = checks || ${tx.json({ ['g_' + k]: st === 'ok' })} where booking_id = ${a.id}`; if (st === 'ok') await tickAll(tx, id, all_.filter(x => x !== a.id), 'g_' + k, true, a.wks, true); }); return { toast: st === 'ok' ? 'Label checked' : 'Marked unsafe. Pick a swap before you cook.' }; },
+  async check(c, a) { const id = cook(c), k = str(a.k, 80); if (!/^(g_[a-z0-9_]+|r_(shop|prep|drive|cook|serve|clean)\d)$/.test(k)) return; await change(tx => tickAll(tx, id, trip(a), k, a.on === true, a.wks)); },
   async visit(c, a) { const id = cook(c), d = day(a.date); await change(async tx => { const b = await lock(tx, a.id, { chef: id }); if (!dates(b).includes(d)) return; const [p] = await tx`select visits from booking_private where booking_id = ${b.id}`, s = new Set(p.visits); a.on ? s.add(d) : s.delete(d); await patchPriv(tx, b.id, { visits: [...s].sort() }); }); },
   async resetg(c, a) { const id = cook(c); await change(async tx => { await lock(tx, a.id, { chef: id }); await patchPriv(tx, a.id, { checks: tx.json({}), labels: tx.json({}) }); }); return { toast: 'Fresh list for the new week' }; },
   async receipt(c, a) {

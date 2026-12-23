@@ -1,5 +1,5 @@
 /* Quotes, deposits, refunds and profit. Runs on the server for anything that counts, and in the browser for previews. */
-import { n, r2, cents, pd, addD, today } from './util.js';
+import { n, r2, cents, pd, addD, now, today } from './util.js';
 import { S, all, chef } from './state.js';
 import { scan } from './facts.js';
 import { sizeUp, visitUp } from './cost.js';
@@ -32,6 +32,10 @@ export const rateFor = (a, d) => { const ps = periods(), hit = ps.findLast(p => 
 export const rateOn = (a, d) => rateFor(a, d).r;
 export const units = j => isOrder(j) ? lines(j).reduce((a, l) => a + n(l.q), 0) : isPrep(j) ? n(j.guests) * n(j.meals || 1) : n(j.guests);
 export const dates = j => Array.from({ length: isPrep(j) ? Math.max(1, n(j.weeks)) : 1 }, (_, i) => addD(j.date, i * 7));
+/** Which visit the shopping list and its ticks are for, counted from 0: the next one not done yet. Only weekly meal prep has more than one. A late visit still counts until 5 am, and a loaded page keeps the week it was loaded for (j.wk), so ticks and date always match. */
+export const weekOf = j => { const ds = dates(j), v = j.visits || [], day = now().slice(11, 13) < '05' ? addD(today(), -1) : today(), kept = ds.indexOf(j.wk); if (kept >= 0) return kept; const next = ds.findIndex(d => d >= day && !v.includes(d)); return next < 0 ? ds.length - 1 : next; };
+/** The day of that visit. */
+export const thisVisit = j => dates(j)[weekOf(j)];
 export const mealsOf = j => units(j) * dates(j).length;
 export const recsOf = mn => (mn?.recipeIds || []).map(i => S.d.recipes[i] && { id: i, ...S.d.recipes[i] }).filter(Boolean);
 export const menuOf = j => isOrder(j) && !S.d.menus[j.menuId] ? cart(j) : S.d.menus[j.menuId];

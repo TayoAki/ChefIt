@@ -3,7 +3,7 @@ import { S, all, blank, chef, job, me, myJobs } from '../core/state.js';
 import { h, m, n, r2, pd, ds, today, now, slug, plural, uid } from '../core/util.js';
 import { AL, CUIS, EQUIP, KINDS, RUNN, TAX, TRADE, scan } from '../core/facts.js';
 import { dates, isOrder, line, lines, lineTxt, units, wip, profit, groEst } from '../core/maths.js';
-import { busy, detect, groceries, qty, shut, tripList, tripOf } from '../core/safety.js';
+import { busy, detect, groceries, qty, shut, tripList, tripOf, splitOf } from '../core/safety.js';
 import { go } from '../core/routes.js';
 import { get, v, clearF, picked, safeUrl, ico, sums } from '../ui/draw.js';
 import { labelText } from '../core/words.js';
@@ -59,6 +59,8 @@ async function run(action, args, after) {
   catch (e) { lock(false); fail(e.message); if (!$('[role=alert]')) toast(e.message); }
 }
 /** Small ticks: no waiting, no error box. */
+/** The visit each meal prep list on screen is for, so a tick never lands on another week. */
+const weeks = ids => Object.fromEntries(ids.map(x => [x, S.d.jobs[x]?.wk]).filter(x => x[1]));
 const quiet = (action, args) => act(action, args).then(o => { if (o.page) take(o.page, true); if (o.toast) toast(o.toast); }).catch(e => { toast(e.message); refresh(true); });
 const refresh = force => reload().then(p => { if (p.go || p.view === 'signin') return location.reload(); take(p, force); }).catch(() => {});
 const copy = (t, ok) => navigator.clipboard?.writeText(t).then(() => toast(ok), () => toast('Copying is blocked here')) ?? toast('Copying is blocked here');
@@ -112,7 +114,7 @@ const A = {
   copylabel: i => { const l = lines(job(id))[i], x = S.d.menus[l.id], rs = (x.recipeIds || []).map(r => S.d.recipes[r]).filter(Boolean); copy(labelText(x, rs, [...new Set([...rs.flatMap(r => detect(r)), ...scan({ n: lineTxt(l) }).has])], me(), l), 'Label text copied'); },
   inc: (k, d, lo) => { const e = document.getElementById(k); if (/^i_/.test(k)) { S.f[k] = String(Math.min(500, Math.max(n(lo), n(e.value) + n(d)))); $('#sheet')._h = ''; return showSheet(); } e.value = Math.max(n(lo), n(e.value) + n(d)); S.f[k] = e.value; if (/^b_/.test(k)) { saveBook(); return render(); } e.dispatchEvent(new Event('input', { bubbles: true })); },
   day: (k, d) => { S.f[k] = d; S.err = ''; saveBook(); render(); }, cm: (d, cur) => { const x = pd(cur + '-01'); x.setMonth(x.getMonth() + +d); S.cm = ds(x).slice(0, 7); render(); },
-  sheet: (k, x) => { if (k === 'menu') clearF('i_'); S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
+  sheet: (k, x) => { if (k === 'menu') clearF('i_'); if (k === 'label') S.labWk = weeks(Object.keys(S.d.jobs)); S.sheet = [k, x]; S.err = ''; $('#sheet')._h = ''; showSheet(); $('#sheet').scrollTop = 0; }, shut: () => $('#sheet').close(),
   filt: (k, x) => { S.f[k] = v(k) === x ? 'any' : x; render(); }, clearx: () => { clearF('x_'); S.sheet = null; render(); }, search: () => { S.sheet = null; render(); top0(); },
   bnext: () => { const e = stepMsg(S.bs); if (e) return fail(e); step(S.bs + 1); }, bback: () => step(Math.max(0, S.bs - 1)), bgo: k => step(+k),
   bsend: () => { for (const k of [0, 1, 3, 4]) { const e = stepMsg(k); if (e) { S.bs = k; return fail(e); } } saveBook(); if (S.user) return sendBook(); if (S.f.si_to && S.f.si_to === get('b_email').trim().toLowerCase()) { S.err = ''; S.sheet = ['code']; return render(); } sendCode(get('b_email')); },
@@ -127,7 +129,7 @@ const A = {
   fill: (_, k) => { S.f.msg = T[k](job(id)); S.f.say = k; $('#bar')._h = ''; render(); $('#msg').focus(); }, tmsg: (_, k) => location.assign(go('reply-' + id, 'say=' + k)),
   copymsg: () => { const t = get('msg').trim() || [...document.querySelectorAll('.msgs .me')].at(-1)?.firstChild?.textContent; t ? copy(t, 'Copied. Paste it into a text.') : toast('Write a message first'); },
   editjob: () => run('editjob', { id, how: get('e_how', undefined), date: get('e_date'), time: get('e_time'), guests: n(get('e_guests')), meals: n(get('e_meals', 1)), weeks: n(get('e_weeks', 1)), area: get('e_area'), address: get('e_addr'), miles: get('e_miles'), allergies: picked('e_al', AL), other: get('e_other'), severe: get('e_sev', false) === true }, () => clearF('e_')),
-  label: x => { const [, k, state, ids] = x.split('|'); S.sheet = null; run('label', { id, k, state, ids: ids ? ids.split(',') : [] }); },
+  label: x => { const [, k, state, ids] = x.split('|'); S.sheet = null; run('label', { id, k, state, ids: ids ? ids.split(',') : [], wks: S.labWk }); },
   aicheck: async () => { if (S.ai['c' + id]) return; S.ai['c' + id] = 1; render(); await run('aicheck', { id }); delete S.ai['c' + id]; render(); },
   hand: () => { const to = get('ho'); if (!to) return toast('Choose a chef first'); run('hand', { id, to }); }, useprice: t => { S.f.q_price = t; render(); },
   saveq: () => run('saveq', quoteArgs(), () => clearF('q_')), dropq: () => run('dropq', { id }, () => clearF('q_')), sendq: () => run('sendq', quoteArgs(), () => { clearF('q_'); S.jt = 'overview'; tabUrl(''); top0(); }),
@@ -137,7 +139,7 @@ const A = {
   resetg: () => run('resetg', { id }), done: () => run('done', { id }, () => { S.jt = 'profit'; tabUrl('profit'); }), hrs: () => run('hrs', { id, hours: n(get('jh')), miles: n(get('jmi')) }, () => { clearF('jh'); clearF('jmi'); }),
   true: () => run('true', { id }), conf: (_, pay) => run('conf', { id, pay }), notcome: (_, pay) => run('notcome', { id, pay }), unrec: (_, pay) => run('unrec', { id, pay }), endplan: (_, k) => run('endplan', { id, weeks: +k }), giveback: () => { const a = n(get('gb_a')); if (!a) return toast('Enter the amount'); run('giveback', { id, amount: a }, () => clearF('gb_')); }, delreview: k => run('delreview', { id: k }), phoneagain: () => run('phoneagain', {}, () => clearF('pc_')), phoneoff: () => run('phoneagain', { off: true }, () => clearF('pc_')), rec: () => { const a = n(get('rp_a')); if (!a) return toast('Enter the amount'); run('rec', { id, amount: a, kind: get('rp_k'), method: get('rp_m') }, () => clearF('rp_')); },
   paylink: () => { const u = get('jl').trim(); if (u && !safeUrl(u)) return toast('Paste a full https:// link'); run('paylink', { id, link: u }, () => clearF('jl')); },
-  split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), trip = id && job(id) ? tripOf(job(id)) : [], need = trip.filter(j => groceries(j).length), shared = on.length < 2 && need.length > 1 && on.every(j => need.some(x => x.id === j.id)), use = on.length > 1 ? on : shared ? js.filter(j => need.some(x => x.id === j.id)) : js.filter(j => ['booked', 'approved'].includes(j.status)), costed = shared && need.every(j => groEst(j) > 0), size = j => costed ? groEst(j) : units(j), sum = use.reduce((a, j) => a + size(j), 0) || 1; if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * size(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
+  split: () => { const t = n(get('rc_t')), js = [...document.querySelectorAll('[id^=rs_]')].map(e => job(e.id.slice(3))).filter(Boolean), on = js.filter(j => n(get('rs_' + j.id)) > 0), trip = id && job(id) ? splitOf(job(id)) : [], need = trip.filter(j => groceries(j).length), shared = on.length < 2 && need.length > 1 && on.every(j => need.some(x => x.id === j.id)), use = on.length > 1 ? on : shared ? js.filter(j => need.some(x => x.id === j.id)) : js.filter(j => ['booked', 'approved'].includes(j.status)), costed = shared && need.every(j => groEst(j) > 0), size = j => costed ? groEst(j) : units(j), sum = use.reduce((a, j) => a + size(j), 0) || 1; if (!t) return toast('Enter the total first'); if (!use.length) return toast('No booked jobs to split across'); let left = t; use.forEach((j, i) => { const x = i === use.length - 1 ? r2(left) : r2(t * size(j) / sum); left = r2(left - x); S.f['rs_' + j.id] = x; }); render(); toast(`Split across ${plural(use.length, 'job')}`); },
   delrec: k => run('bin', { what: 'receipts', id: k }), delmenu: k => run('bin', { what: 'menus', id: k }), delrcp: k => run('bin', { what: 'recipes', id: k }),
   useprice1: (i, p) => { if (!/^\d/.test(i)) S.f.mn_p = p; else S.f.mn_z[+i].p = p; render(); toast('Price changed. Save the item to keep it.'); },
   rowadd: () => { S.f.r_rows.push({ q: '', u: '', n: '', a: 'Produce', c: '' }); render(); [...document.querySelectorAll('.ingr .n')].at(-1).focus(); }, rowdel: k => { S.f.r_rows.splice(+k, 1); render(); },
@@ -199,7 +201,7 @@ document.addEventListener('change', e => {
     const i = S.f.r_rows[t.dataset.row.split('|')[0]], s = i.n.trim().toLowerCase(), y = s && !n(i.pc) && !n(i.c) && all('recipes', r => r.chefId === me()?.id).flatMap(r => r.ing).findLast(x => n(x.pc) && x.n.toLowerCase() === s);
     if (y) { Object.assign(i, { pc: y.pc, pq: y.pq, pu: y.pu }); for (const f of ['pc', 'pq', 'pu']) $(`[data-row="${t.dataset.row.split('|')[0]}|${f}"]`).value = y[f] ?? ''; $(`[data-row="${t.dataset.row.split('|')[0]}|pc"]`).dispatchEvent(new Event('input', { bubbles: true })); }
   }
-  if (t.dataset.ck) { const [ids, k] = t.dataset.ck.split('|'), all_ = ids.split(','); for (const x of all_) if (S.d.jobs[x]) (S.d.jobs[x].checks ||= {})[k] = t.checked; quiet('check', { id: all_[0], ids: all_, k, on: t.checked }); return render(); }
+  if (t.dataset.ck) { const [ids, k] = t.dataset.ck.split('|'), all_ = ids.split(','); for (const x of all_) if (S.d.jobs[x]) (S.d.jobs[x].checks ||= {})[k] = t.checked; quiet('check', { id: all_[0], ids: all_, k, on: t.checked, wks: weeks(all_) }); return render(); }
   if (t.dataset.visit) return quiet('visit', { id, date: t.dataset.visit.split('|')[1], on: t.checked });
   if (t.id === 'q_food') return run('saveq', quoteArgs(), () => clearF('q_'));
   if (t.id === 'q_add') { const x = S.d.menus[t.value]; if (x) qItems().push(line({ ...x, id: t.value })); delete S.f.q_add; return render(); }
