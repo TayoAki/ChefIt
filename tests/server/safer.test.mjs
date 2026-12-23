@@ -1,7 +1,7 @@
 /* Problems found in review, each kept fixed by a test. */
 import test, { after, before, beforeEach } from 'node:test'; import assert from 'node:assert/strict'; import http from 'node:http';
 import Stripe from 'stripe';
-import { sql, person, kitchen, signed, booked, quoted, ask, ok, row, inDays, today, addD, fakes, BASE, uid, totals, tag } from './lib.mjs';
+import { sql, person, kitchen, signed, booked, quoted, ask, ok, row, inDays, today, addD, fakes, BASE, uid, totals, tag , giveCode, ASK, BROWSER } from './lib.mjs';
 let c, e, ann, acct; after(() => sql.end());
 const stripe = new Stripe('sk_test_x'), hook = (x, account = acct) => { const payload = JSON.stringify({ id: 'evt_' + uid(), object: 'event', account, ...x }); return fetch(BASE + '/api/stripe/webhook', { method: 'POST', body: payload, headers: { 'stripe-signature': stripe.webhooks.generateTestHeaderString({ payload, secret: process.env.STRIPE_WEBHOOK_SECRET }) } }); };
 const pays = id => sql`select * from payments where booking_id = ${id} order by created_at, id`, refunds = async id => (await pays(id)).filter(p => p.kind === 'refund' && p.status !== 'failed').reduce((a, p) => a + p.cents, 0), C = x => Math.round(x * 100);
@@ -15,8 +15,9 @@ let k = 0; beforeEach(async () => { ann = await person('mia' + ++k); });
 test('codes cannot be guessed or sent without end', async () => {
   const email = `brute-${tag}@example.com`, ip = '203.0.113.' + Math.floor(Math.random() * 250), go = (body, h = {}) => fetch(BASE + '/api/signin', { method: 'POST', headers: { origin: BASE, 'content-type': 'application/json', 'x-real-ip': ip, ...h }, body: JSON.stringify(body) }).then(r => r.status);
   const seen = []; for (let i = 0; i < 12; i++) seen.push(await go({ email, code: '000000' })); assert.ok(seen.slice(0, 10).every(x => x === 400), seen.join()); assert.deepEqual(seen.slice(10), [429, 429]);
-  // Moving to new addresses does not help for long.
-  const more = await Promise.all(Array.from({ length: 40 }, (_, i) => go({ email, code: '000000' }, { 'x-real-ip': `198.51.100.${i}-${tag}` }))); assert.ok(more.filter(x => x === 429).length >= 8, more.join());
+  // Guessing from many places never locks the real person out: their code still works in their browser.
+  await giveCode(email, '135790'); const more = await Promise.all(Array.from({ length: 40 }, (_, i) => go({ email, code: String(200000 + i) }, { 'x-real-ip': `198.51.100.${i}-${tag}` }))); assert.ok(more.every(x => x === 400), more.join());
+  assert.equal(await go({ email, code: '135790' }, { 'x-real-ip': 'home-' + tag, cookie: `${ASK}=${BROWSER}` }), 200);
   assert.equal((await sql`select 1 from tries where key like '%@%' or key like '%203.0%'`).length, 0);
 });
 test('a chef’s own domain never holds a sign-in', async () => {

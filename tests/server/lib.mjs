@@ -1,26 +1,36 @@
 /* Talks to the running app the way a browser does, as real signed-in people. Each run uses new people, so nothing is wiped. */
 import postgres from 'postgres';
-import { createClient } from '@supabase/supabase-js';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { today, addD } from '../../src/core/util.js';
 export const BASE = process.env.BASE || 'http://localhost:4322', HOST = new URL(BASE).host, FAKES = 'http://127.0.0.1:4400';
 if (!/@(127\.0\.0\.1|localhost)[:/]/.test(process.env.DATABASE_URL || '')) throw Error('Tests only run against a local database.');
 export const sql = postgres(process.env.DATABASE_URL, { max: 4, onnotice() {}, types: { date: { to: 1082, from: [1082], serialize: x => x, parse: x => x } } });
-const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false } }).auth.admin;
 export const tag = randomUUID().slice(0, 6), inDays = k => addD(today(), k), uid = randomUUID;
 export { today, addD };
+export const hash = x => createHash('sha256').update(x).digest('hex');
+const mark = hash(HOST).slice(0, 6); export const COOKIE = 'ladle_' + mark, ASK = 'ladle_ask_' + mark, BROWSER = 'b'.repeat(43);
+/** Put a known code in the database, as if it had been emailed to someone using this browser. */
+export const giveCode = (email, code, mins = 10, browser = BROWSER) => sql`insert into auth.codes (email, ask, hash, expires_at) values (${email}, ${hash(browser)}, ${hash(email + ':' + code)}, now() + ${mins} * interval '1 minute') on conflict (email, ask) do update set hash = excluded.hash, tries = 0, sent_at = now(), expires_at = excluded.expires_at`;
+/** Past the app: ask the database the way the server does for this person, so only its own privacy rules decide. 'table?column=eq.value' */
+export const door = id => async (q, { method = 'GET', body } = {}) => {
+  const [t, qs = ''] = q.split('?'), p = [...new URLSearchParams(qs)], x = body ? JSON.parse(body) : null, cols = p.find(a => a[0] === 'select')?.[1].split(',') || ['*'], role = id ? 'authenticated' : 'anon';
+  try { return { status: 200, body: await sql.begin(async tx => {
+    await tx`select set_config('role', ${role}, true), set_config('request.jwt.claims', ${JSON.stringify({ sub: id || undefined, role })}, true)`;
+    const w = p.filter(a => a[0] !== 'select').reduce((q, [k, v]) => tx`${q} and ${tx(k)}::text = ${v.replace(/^eq\./, '')}`, tx``), what = cols[0] === '*' ? tx`*` : tx(cols);
+    if (method === 'POST') return [...await tx`insert into ${tx(t)} ${tx(x)} returning *`]; if (method === 'PATCH') return [...await tx`update ${tx(t)} set ${tx(x)} where true ${w} returning *`];
+    return [...method === 'DELETE' ? await tx`delete from ${tx(t)} where true ${w} returning *` : await tx`select ${what} from ${tx(t)} where true ${w}`];
+  }) }; } catch (e) { if (e.code !== '42501') throw e; return { status: 403, body: { message: e.message } }; } // Any other error means the test itself is wrong.
+};
 /** A signed-in person: the code goes through the app's own sign-in, and the cookies are the app's own. */
 export async function person(name, email = `${name}-${tag}@example.com`) {
-  await admin.createUser({ email, email_confirm: true }); const { data, error } = await admin.generateLink({ type: 'magiclink', email }); if (error) throw error;
-  const jar = new Map(), save = r => { for (const c of r.headers.getSetCookie()) { const [a, b] = c.split(';')[0].split(/=(.*)/s); b ? jar.set(a, b) : jar.delete(a); } return r; };
+  await giveCode(email, '246810');
+  const jar = new Map([[ASK, BROWSER]]), save = r => { for (const c of r.headers.getSetCookie()) { const [a, b] = c.split(';')[0].split(/=(.*)/s); b ? jar.set(a, b) : jar.delete(a); } return r; };
   const go = async (path, o = {}) => save(await fetch((o.base || BASE) + path, { redirect: 'manual', ...o, headers: { origin: o.base || BASE, cookie: [...jar].map(x => x.join('=')).join('; '), ...o.headers } }));
-  const r = await go('/api/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, code: data.properties.email_otp }) }); if (r.status >= 400 || !jar.size) throw Error('Sign-in failed ' + r.status + ' ' + (await r.text()).slice(0, 200));
-  const token = () => { const raw = [...jar].filter(([a]) => /^sb-.*auth-token(\.\d+)?$/.test(a)).sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(x => decodeURIComponent(x[1])).join(''); return JSON.parse(raw.startsWith('base64-') ? Buffer.from(raw.slice(7), 'base64url') : raw).access_token; };
+  const r = await go('/api/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, code: '246810' }) }); if (r.status >= 400 || !jar.has(COOKIE)) throw Error('Sign-in failed ' + r.status + ' ' + (await r.text()).slice(0, 200));
   const act = async (action, args = {}, path = '/') => { const x = await go('/api/do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, args, path }) }); return { status: x.status, ...(await x.json().catch(() => ({}))) }; };
   const page = async path => (await go('/api/page?path=' + encodeURIComponent(path))).json();
-  /** Straight to the database's public door, past the app. */
-  const rest = async (q, o = {}) => { const x = await fetch(process.env.SUPABASE_URL + '/rest/v1/' + q, { ...o, headers: { apikey: process.env.SUPABASE_PUBLISHABLE_KEY, authorization: 'Bearer ' + token(), 'content-type': 'application/json', prefer: 'return=representation', ...o.headers } }); return { status: x.status, body: await x.json().catch(() => null) }; };
-  return { id: data.user.id, email, go, act, page, rest, token, jar };
+  const [u] = await sql`select id from auth.users where email = ${email}`;
+  return { id: u.id, email, go, act, page, rest: door(u.id), jar };
 }
 export const ok = r => { if (r.error || r.status >= 400) throw Error(`${r.status} ${r.error}`); return r; };
 export const CHEF = { name: '', tag: 'Test food', areas: 'Atlanta', bio: '', services: ['dinner', 'prep'], cuisines: ['Southern'], color: 'leaf', from: 100, min: 500, prepFrom: 20, prepMin: 200, travel: 30, rushFee: 75, rushHours: 48, depositPct: 40, balanceDays: 2, cancelDays: 7, target: 50, mileCost: .7, pay: 'Zelle me', payLink: '', phone: '', smsOk: false, blocked: [], mins: { shop: 60, prep: 60, drive: 30, cook: 120, serve: 60, clean: 30 }, photo: '' };

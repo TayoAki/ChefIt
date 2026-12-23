@@ -27,6 +27,7 @@ export async function daily() {
   if (gap(end) <= 21) await change(tx => tellOwner(tx, { key: 'tax:' + end + (gap(end) <= 7 ? ':now' : ''), subject: 'Sales tax rates run out soon', text: `The Georgia rates are confirmed through ${fd(end, { month: 'long', day: 'numeric', year: 'numeric' })}. Quotes for later dates wait until you add the next quarter.`, path: '/owner/rates' }));
   await sql()`delete from usage where day < ${addD(t, -7)}`;
   await sql()`delete from tries where at < now() - interval '2 days'`;
+  await sql()`delete from auth.codes where expires_at < now()`; await sql()`delete from auth.sessions where expires_at < now()`;
   await sql()`delete from problems where last_at < now() - interval '30 days'`;
   await sql()`delete from reports where created_at < now() - case when sorted then interval '180 days' else interval '1 year' end`;
   return rows.length;

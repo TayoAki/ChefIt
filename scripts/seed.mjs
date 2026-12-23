@@ -2,7 +2,6 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import postgres from 'postgres';
-import { createClient } from '@supabase/supabase-js';
 import { addD, cents, today, pd } from '../src/core/util.js';
 import { withState } from '../src/core/state.js';
 import { calc, freeze, dates } from '../src/core/maths.js';
@@ -11,11 +10,11 @@ import { detect } from '../src/core/safety.js';
 import { useCost } from '../src/core/cost.js';
 
 const url = process.env.DATABASE_URL || ''; if (!/@(127\.0\.0\.1|localhost)[:/]/.test(url)) throw Error('This only runs against a local database.');
-const sql = postgres(url), auth = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false } }).auth.admin;
+const sql = postgres(url);
 const d = JSON.parse(readFileSync(new URL('./sample.json', import.meta.url), 'utf8')), shift = Math.round((pd(today()) - pd('2026-12-22')) / 864e5);
 const id = (k, x) => { const s = createHash('sha256').update('ladle:' + k + ':' + x).digest('hex'); return `${s.slice(0, 8)}-${s.slice(8, 12)}-4${s.slice(13, 16)}-8${s.slice(17, 20)}-${s.slice(20, 32)}`; };
 const move = s => addD(s, shift) + s.slice(10), at = s => new Date(move(s) + ':00-05:00');
-async function user(email) { const [old] = await sql`select id from auth.users where email = ${email}`; if (old) return old.id; const { data, error } = await auth.createUser({ email, email_confirm: true }); if (error) throw error; return data.user.id; }
+async function user(email) { const [old] = await sql`select id from auth.users where email = ${email}`; if (old) return old.id; const [u] = await sql`insert into auth.users (email) values (${email}) returning id`; return u.id; }
 
 /** A home baker who sells to order, and a caterer who also teaches. */
 async function kitchens() {

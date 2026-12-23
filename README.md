@@ -17,10 +17,14 @@ npm install
 ```
 
 ```bash
+cp .env.example .env
+```
+
+```bash
 npm run db
 ```
 
-Copy `.env.example` to `.env` and fill in the two Supabase keys that command printed. Then:
+That starts a database, a mail catcher and photo storage, and builds the tables. Then:
 
 ```bash
 npm run seed
@@ -40,7 +44,8 @@ Open http://localhost:4321, or http://nia.localhost:4321 for one chef's own site
 
 | Folder | What |
 | --- | --- |
-| `supabase/migrations` | Tables and privacy rules. Browsers can read what is theirs and write nothing. |
+| `db/migrations` | Tables and privacy rules. Each file runs once, when the site starts. |
+| `src/server/signin.ts` | Sign-in codes and staying signed in |
 | `src/server/actions.ts` | Every change anyone can make, with its rules |
 | `src/core` | Prices, tax, allergies and dates, shared by server and browser |
 | `src/ui`, `src/client` | Screens, and the script that makes them work |

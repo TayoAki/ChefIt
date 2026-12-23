@@ -9,7 +9,7 @@ export async function safely(fn: () => Promise<Response>, name = 'Saving') {
   }
 }
 export async function body(r: Request, max = 400_000) {
-  const t = await r.text(); if (t.length > max) throw new Oops('That is too much to send at once.', 413);
+  const t = await r.text().catch(() => { throw new Oops('That did not arrive in one piece. Try again.'); }); if (t.length > max) throw new Oops('That is too much to send at once.', 413);
   try { const x = JSON.parse(t); if (x && typeof x === 'object') return x; } catch {} throw new Oops('That did not arrive in one piece. Try again.');
 }
 /** The address a screen says it is on. */

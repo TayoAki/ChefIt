@@ -8,7 +8,7 @@ type Sql = postgres.Sql<any>;
 export type Tx = postgres.TransactionSql<any>;
 let pool: Sql;
 /** The server's own connection. It can see everything, so every use of it must check who is asking. */
-export const sql = () => (pool ??= postgres(need('DATABASE_URL'), { prepare: false, ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(need('DATABASE_URL')) ? false : 'require', queue_timeout: 10, max: Number(process.env.DATABASE_POOL || 5), idle_timeout: 20, connect_timeout: 10, types: { date, numeric } as any, onnotice: () => {} }));
+export const sql = () => (pool ??= postgres(need('DATABASE_URL'), { prepare: false, ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(need('DATABASE_URL')) ? false : 'require', queue_timeout: 10, max: Number(process.env.DATABASE_POOL || 10), idle_timeout: 20, connect_timeout: 10, connection: { statement_timeout: 30_000, idle_in_transaction_session_timeout: 60_000 } as any, types: { date, numeric } as any, onnotice: () => {} }));
 
 /** Read as the person who is signed in. The database's own privacy rules decide what comes back. */
 export const asUser = <T>(user: { id: string } | null, fn: (tx: Tx) => Promise<T>): Promise<T> => sql().begin('read only', async tx => {

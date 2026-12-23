@@ -224,7 +224,7 @@ grant select on public.chef_private, public.chef_pay, public.recipes, public.boo
 -- The IP address on a signature stays on the server.
 grant select (id, booking_id, name, signed_at, terms, total_cents, dep_cents, quote, menu, void) on public.agreements to authenticated;
 revoke execute on function public.my_chef(), public.my_booking(uuid), public.my_client_chef(uuid), public.open_chef(uuid) from public;
-grant execute on function public.my_chef(), public.my_booking(uuid), public.my_client_chef(uuid), public.open_chef(uuid) to anon, authenticated, service_role;
+grant execute on function public.my_chef(), public.my_booking(uuid), public.my_client_chef(uuid), public.open_chef(uuid) to anon, authenticated;
 
 create policy "open chefs, your own, and chefs you booked" on public.chefs for select using (approved or user_id = (select auth.uid()) or public.my_client_chef(id));
 create policy "that chef" on public.chef_private for select to authenticated using (chef_id = (select public.my_chef()));
@@ -242,20 +242,9 @@ create policy "everyone" on public.reviews for select using (true);
 create policy "everyone" on public.tax_rates for select using (true);
 create policy "yourself" on public.profiles for select to authenticated using (user_id = (select auth.uid()));
 
--- Menu and cover photos are public. Receipt photos are private and only the server can fetch them.
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values
-  ('photos', 'photos', true, 6291456, array['image/jpeg']), ('receipts', 'receipts', false, 6291456, array['image/jpeg'])
-on conflict (id) do nothing;
-
 -- Georgia Department of Revenue general rate charts: Oct 1 to Dec 31 2026, then Jan 1 to Mar 31 2027.
 insert into public.tax_rates (area, from_date, to_date, rate)
 select a, f::date, t::date, r from (values
   ('atlF', 8.9, 8.9), ('atlD', 8.9, 8.9), ('ful', 7.75, 7.75), ('dek', 8, 8), ('tri', 8.75, 8.75), ('cobb', 6, 6), ('gwi', 6, 6),
   ('cla', 8, 8), ('che', 7, 7), ('forsyth', 7, 7), ('hen', 8, 8), ('dou', 7, 7), ('fay', 7, 7), ('roc', 7, 8)) v (a, q4, q1)
 cross join lateral (values ('2026-10-01', '2026-12-31', q4), ('2027-01-01', '2027-03-31', q1)) p (f, t, r);
-
--- Everyone signs in with an emailed code. Blank any password, so nobody can set one on an address before its owner arrives.
-create function public.no_passwords() returns trigger language plpgsql security definer set search_path = '' as $$
-begin new.encrypted_password := ''; return new; end $$;
-revoke execute on function public.no_passwords() from public, anon, authenticated;
-create trigger no_passwords before insert or update of encrypted_password on auth.users for each row execute function public.no_passwords();

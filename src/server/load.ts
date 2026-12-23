@@ -21,7 +21,7 @@ const MARKET = 'Private chefs, bakers, caterers and home cooks in Atlanta. Brows
 export async function loadPage(ctx: Ctx, path: string, q: URLSearchParams): Promise<Page> {
   const hit = match(path, ctx.site?.id), [view, arg] = hit || ['gone', ''], side = SIDE(view), user = ctx.user;
   const home = ctx.main ? '' : origin();
-  const base = { confirm: user && have.sms() ? await unproved(sql(), user.id) : '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: `${env('SUPABASE_URL')}/storage/v1/object/public/photos/`, ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost(), beta: env('BETA') === 'on', support: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env('SUPPORT_EMAIL')) ? env('SUPPORT_EMAIL') : '' } };
+  const base = { confirm: user && have.sms() ? await unproved(sql(), user.id) : '', user: user && { email: user.email, chef: ctx.chefId || '', owner: ctx.owner }, me: ctx.chefId || '', site: ctx.site?.id || null, cfg: { home, photos: '/photo/', ai: have.ai(), stripe: have.stripe(), sms: have.sms(), host: siteHost(), beta: env('BETA') === 'on', support: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env('SUPPORT_EMAIL')) ? env('SUPPORT_EMAIL') : '' } };
   const page = (o: Partial<Page> & { d?: any; more?: any }): Page => ({ view, id: arg, title: 'Ladle', desc: MARKET, image: '/img/spread-l.webp', state: { ...base, ...o.more, d: o.d || {} }, ...o });
   const gone = () => page({ view: 'gone', id: '', title: 'Not found', status: 404 });
   const signin = () => page({ view: 'signin', id: path + (q.size ? '?' + q : ''), title: 'Sign in' });

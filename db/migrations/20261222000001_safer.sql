@@ -32,7 +32,7 @@ create trigger message_chef before insert on public.messages for each row execut
 create function public.my_client_booking(b uuid) returns boolean language sql stable security definer set search_path = '' as
 $$ select exists (select 1 from public.bookings x where x.id = b and x.client_id = (select auth.uid())) $$;
 revoke execute on function public.my_client_booking(uuid) from public;
-grant execute on function public.my_client_booking(uuid) to authenticated, service_role;
+grant execute on function public.my_client_booking(uuid) to authenticated;
 drop policy "that chef and that client" on public.messages;
 create policy "that chef and that client" on public.messages for select to authenticated using (chef_id = (select public.my_chef()) or public.my_client_booking(booking_id));
 

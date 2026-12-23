@@ -30,7 +30,7 @@ let told = 0;
 async function shout(why: any) {
   console.error('Problem not saved', clean(why?.message)); const hour = Math.floor(Date.now() / 36e5); if (told === hour) return;
   if (await Promise.race([sql()`select 1`.then(() => true, () => false), wait(2000).then(() => false)])) return;
-  await Promise.all(env('OWNER_EMAILS').split(/[,\s]+/).filter(Boolean).map(to => emailNow('down-' + hour + '-' + createHash('sha256').update(to).digest('hex').slice(0, 12), to, 'Ladle’s database is not answering', 'People may be seeing an error page. Check that the Supabase project is running, then open the site.\n\nYou get this at most once an hour while it lasts.')));
+  await Promise.all(env('OWNER_EMAILS').split(/[,\s]+/).filter(Boolean).map(to => emailNow('down-' + hour + '-' + createHash('sha256').update(to).digest('hex').slice(0, 12), to, 'Ladle’s database is not answering', 'People may be seeing an error page. Check that the database is running on Railway, then open the site.\n\nYou get this at most once an hour while it lasts.')));
   told = hour;
 }
 /** Save a problem. `place` names the kind, `page` is only a detail. Waits a moment, because the server may sleep as soon as the page is sent. */

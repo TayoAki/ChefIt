@@ -55,7 +55,7 @@ export async function provePhone(tx: Tx, user: string, code: string): Promise<st
   await tx`update phones set verified_at = now(), code = '' where user_id = ${user} and phone = ${p.phone}`; return '';
 }
 
-const html = (r: any) => `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#2d0d1a;font-size:16px;line-height:1.5"><h1 style="font-size:22px;margin:0 0 14px">${h(r.subject)}</h1>${r.body.split('\n\n').map((p: string) => `<p style="margin:0 0 14px">${h(p).replace(/\n/g, '<br>')}</p>`).join('')}${r.link ? `<p style="margin:20px 0"><a href="${h(r.link)}" style="background:#8a1240;color:#fff;padding:13px 22px;border-radius:14px;text-decoration:none;font-weight:700">Open Ladle</a></p>` : ''}</div>`;
+const html = (r: any) => `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#2d0d1a;font-size:16px;line-height:1.5"><h1 style="font-size:22px;margin:0 0 14px">${h(r.subject)}</h1>${r.body.split('\n\n').map((p: string) => `<p style="margin:0 0 14px${p === r.code ? ';font-size:34px;font-weight:800;letter-spacing:6px;color:#8a1240' : ''}">${h(p).replace(/\n/g, '<br>')}</p>`).join('')}${r.link ? `<p style="margin:20px 0"><a href="${h(r.link)}" style="background:#8a1240;color:#fff;padding:13px 22px;border-radius:14px;text-decoration:none;font-weight:700">Open Ladle</a></p>` : ''}</div>`;
 
 async function email(r: any) {
   const text = r.body + (r.link ? '\n\n' + r.link : ''), from = env('EMAIL_FROM') || `Ladle <hello@${isLocal(siteHost()) ? 'example.com' : siteHost()}>`;
@@ -64,7 +64,7 @@ async function email(r: any) {
   return post(env('MAILPIT_URL') + '/api/v1/send', {}, JSON.stringify({ From: { Email: addr, Name: name }, To: [{ Email: r.recipient }], Subject: r.subject, Text: text, HTML: html(r) }), 'application/json');
 }
 /** One email sent at once, without the database. Resend sends each id only once. */
-export const emailNow = async (id: string, recipient: string, subject: string, body: string) => { if (have.email()) await email({ id, recipient, subject, body, link: '' }); };
+export const emailNow = async (id: string, recipient: string, subject: string, body: string, code = '') => { if (!have.email()) throw new Error('Email is not set up. See SETUP.md.'); await email({ id, recipient, subject, body, link: '', code }); };
 async function sms(r: any) {
   const id = env('TWILIO_ACCOUNT_SID'), from = env('TWILIO_MESSAGING_SERVICE_SID') ? { MessagingServiceSid: env('TWILIO_MESSAGING_SERVICE_SID') } : { From: env('TWILIO_FROM') };
   return post(`${env('TWILIO_API') || 'https://api.twilio.com'}/2010-04-01/Accounts/${id}/Messages.json`, { authorization: 'Basic ' + Buffer.from(id + ':' + env('TWILIO_AUTH_TOKEN')).toString('base64') }, new URLSearchParams({ To: r.recipient, Body: r.body + (r.link ? ' ' + r.link : ''), ...from } as any).toString(), 'application/x-www-form-urlencoded');

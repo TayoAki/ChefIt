@@ -9,7 +9,7 @@ import { broke } from '../../server/problems';
 
 /** One part failing never stops the others. */
 const part = async <T>(name: string, fn: () => Promise<T>) => { try { return await fn(); } catch (e) { await broke('Timed job: ' + name, e); return false; } };
-/** The timed job, every ten minutes. Vercel calls it with CRON_SECRET. Running it twice sends nothing twice.
+/** The timed job, every ten minutes. scripts/start.mjs calls it with CRON_SECRET. Running it twice sends nothing twice.
     Retries always run. Reminders go out in the daytime only, on the first run of each hour. */
 export const GET: APIRoute = async ({ request, url }) => {
   const want = Buffer.from('Bearer ' + env('CRON_SECRET')), got = Buffer.from(request.headers.get('authorization') || '');

@@ -1,0 +1,20 @@
+# For your own computer and the tests: a database, a mail catcher and photo storage. Railway runs the real ones.
+name: ladle
+services:
+  db:
+    image: ghcr.io/railwayapp-templates/postgres-ssl:17 # the same one Railway runs
+    environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: railway, PGDATA: /var/lib/postgresql/data/pgdata }
+    ports: ['127.0.0.1:54322:5432']
+    volumes: ['db:/var/lib/postgresql/data']
+    healthcheck: { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres'], interval: 1s, retries: 60 }
+  mail:
+    image: axllent/mailpit
+    ports: ['127.0.0.1:54324:8025']
+  photos:
+    image: versity/versitygw
+    command: ['--access', 'local', '--secret', 'local-secret', '--region', 'auto', 'posix', '/data']
+    ports: ['127.0.0.1:54321:7070']
+    tmpfs: ['/tmp']
+    entrypoint: ['/bin/sh', '-c', 'mkdir -p /data/photos && exec versitygw "$$@"', '--']
+    volumes: ['photos:/data']
+volumes: { db: {}, photos: {} }

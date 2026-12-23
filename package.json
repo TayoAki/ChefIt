@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "start": "node --env-file=.env dist/server/entry.mjs",
-    "db": "supabase start",
+    "start": "node scripts/start.mjs",
+    "db": "docker compose up -d --wait && node --env-file=.env scripts/migrate.mjs",
     "seed": "node --env-file=.env scripts/seed.mjs",
     "check": "tsc --noEmit -p .",
     "test": "npm run check && node --test tests/unit/*.test.mjs",
@@ -22,18 +22,15 @@
   "homepage": "https://github.com/TayoAki/ChefIt#readme",
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "supabase": "^3.7.0",
     "typescript": "^6.0.3"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@astrojs/node": "^11.2.2",
-    "@astrojs/vercel": "^12.0.3",
     "@fontsource/figtree": "^5.3.1",
     "@fontsource/gabarito": "^5.3.1",
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.121.0",
     "astro": "^7.5.3",
+    "aws4fetch": "^1.0.20",
     "postgres": "^4.3.0",
     "stripe": "^23.4.0"
   },
@@ -43,10 +40,8 @@
     "node": ">=22"
   },
   "overrides": {
-    "path-to-regexp": "6.3.0",
     "css-select": "^7.0.0",
     "css-what": "^8.1.0",
-    "domutils": "^4.1.2",
-    "tar": "^8.1.12"
+    "domutils": "^4.1.2"
   }
 }

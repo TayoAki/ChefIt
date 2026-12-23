@@ -55,7 +55,7 @@ V.privacy = () => page('Privacy', [
   ['When something breaks', 'If you report a problem we keep what you wrote, your email, the page and your browser type. When a page fails by itself we save what broke and where, and take out things like emails and phone numbers first.'],
   ['Who sees it', 'You and the chef, baker or other cook you book. Other clients and other cooks cannot see it. If your cook passes your request to someone else, that person sees your request details instead, but not your earlier chat.'],
   ['Payments', 'Stripe handles card details. We never see or store your card number.'],
-  ['Companies that help us run the site', 'Supabase stores the data, Vercel runs the site, Stripe takes payments, Resend sends email, Twilio sends texts, and Claude, made by Anthropic, helps cooks draft menus. When a cook uses Claude for your booking it gets the allergies, diet notes and occasion, not your name, address or contact details.'],
+  ['Companies that help us run the site', 'Railway runs the site and stores the data, Stripe takes payments, Resend sends email, Twilio sends texts, and Claude, made by Anthropic, helps cooks draft menus. When a cook uses Claude for your booking it gets the allergies, diet notes and occasion, not your name, address or contact details.'],
   ['Text messages', 'We do not sell your phone number or share it with anyone for marketing. Your consent to get texts is never shared with other companies.'],
-  ['Cookies', 'One set of cookies keeps you signed in. There are no advertising or tracking cookies.'],
+  ['Cookies', 'One cookie keeps you signed in. There are no advertising or tracking cookies.'],
   ['Your choices', `Write to the cook, or to us ${mail() ? `at ${mail()}` : `from the <a href="${go('help')}">help page</a>`}, to see, correct or delete your data. We may have to keep payment and tax records for as long as the law says.`]]);

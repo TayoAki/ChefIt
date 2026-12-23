@@ -2,44 +2,51 @@
 
 The code is done. These steps need your accounts, so only you can do them. Do them in this order. Payments, texts and AI can each wait: the app hides whatever is not set up.
 
-## 1. Database and sign-in (Supabase)
+## 1. The site, database and photos (Railway)
 
-1. Make a project at supabase.com. Pick the East US region.
-2. On your computer, inside this folder:
+1. Make a project at railway.com. Put everything below in the same region, near your customers: US East for Atlanta.
+2. Press Create and add a **PostgreSQL** database. Keep the name `Postgres`.
+3. Press Create and add a **Bucket**. Name it `photos`.
+4. Press Create, choose **GitHub Repo** and pick this repository. Under Settings, pick the branch to run.
+5. Open the new service's **Variables**, choose Raw Editor and paste this, with your own email address:
 
-   ```bash
-   npx supabase login
+   ```
+   DATABASE_URL=${{Postgres.DATABASE_URL}}
+   AWS_ENDPOINT_URL=${{photos.ENDPOINT}}
+   AWS_S3_BUCKET_NAME=${{photos.BUCKET}}
+   AWS_DEFAULT_REGION=${{photos.REGION}}
+   AWS_ACCESS_KEY_ID=${{photos.ACCESS_KEY_ID}}
+   AWS_SECRET_ACCESS_KEY=${{photos.SECRET_ACCESS_KEY}}
+   OWNER_EMAILS=you@example.com
+   RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30
+   BETA=on
    ```
 
-   ```bash
-   npx supabase link
-   ```
+6. Under Settings:
+   - **Healthcheck path**: `/api/alive`. A new version then takes over only once it has started. Do not use `/api/health` here: it follows the database, so a short database problem would restart the site for nothing.
+   - **Start command**: `node scripts/start.mjs`. With the 30 seconds above, people in the middle of something can finish while a new version takes over.
+   - **Restart policy**: Always, if your plan offers it.
+   - **Serverless**: leave it off, or reminders stop when nobody is visiting.
+7. Under Settings, Networking, press **Generate Domain**. Deploy, and open that address.
 
-   ```bash
-   npx supabase db push
-   ```
+There is nothing else to run. Each time the site starts it brings the database up to date, and it does its own timed job every ten minutes. `DATABASE_URL` must be the private address above, never the public one.
 
-   That builds every table, privacy rule and photo folder. Do not run `supabase config push`: the file in this folder is set up for testing.
-3. In the dashboard, under Authentication:
-   - **URL Configuration**: set Site URL to `https://yourdomain.com`.
-   - **Email Templates**: paste `supabase/templates/code.html` into both "Magic link" and "Confirm signup". Subject: `Your Ladle sign-in code`.
-   - **Sign In / Providers, Email**: code length 6, expiry 600 seconds, confirm email on.
-   - **SMTP Settings**: turn on custom SMTP and use Resend's details (step 3 below). Without this only you can receive codes.
-   - **Rate Limits**: everyone signs in through your server, so raise sign-ins and token verifications to 300 and emails to at least 100 an hour. Keep 60 seconds between emails to one person. The app has its own limits for each visitor and each email address.
+Nobody can sign in until email works, which is the next step.
 
-## 2. The site (Vercel)
+## 2. Email (Resend)
 
-1. Import this repository at vercel.com. Choose US East for functions, near the database.
-2. Add the settings listed in `.env.example`, except `MAILPIT_URL`. `DATABASE_URL` is Supabase's **Transaction pooler** address, port 6543. Mark every key as Sensitive.
-3. Under Domains add `yourdomain.com` **and** `*.yourdomain.com`. The second one gives each chef an address such as `nia.yourdomain.com`; Vercel asks you to use its nameservers for it. Set `SITE_HOST=yourdomain.com` and deploy again.
-4. Use Vercel's Pro plan. The free plan is for non-commercial use and refuses the timed job, which runs every ten minutes.
-5. In Supabase, under Database, Settings, turn on **Enforce SSL**. The app always asks for an encrypted connection.
+Sign-in codes come by email, so this one cannot wait. At resend.com add and verify your domain and make an API key. Set `RESEND_API_KEY`, and `EMAIL_FROM` such as `Ladle <hello@yourdomain.com>`.
 
-A chef's own domain: add it in Vercel, point it as Vercel says, then enter it at `/owner` under that chef. Their page shows there. Booking and signing in happen on the chef's address under your domain, so a sign-in is never stored on a domain you do not control.
+## 3. Your own web address
 
-## 3. Email (Resend)
+1. In Railway, under Settings, Networking, add two custom domains: `yourdomain.com` and `*.yourdomain.com`. The second one gives each cook an address such as `nia.yourdomain.com`.
+2. Add the records Railway shows you where you bought the domain, including the `_acme-challenge` and `TXT` ones. The main address needs a company that supports ALIAS records or CNAME flattening.
+3. On Cloudflare, set these records to **DNS only** (grey cloud). Otherwise every visitor looks like the same person, and the limits on sign-in codes would lock people out.
+4. When both show as working, set `SITE_HOST=yourdomain.com`. Everyone signs in again once after this.
 
-Add and verify your domain, make an API key, and set `RESEND_API_KEY` and `EMAIL_FROM`.
+Railway's Hobby plan allows two of your own domains, and these are the two. Cooks who want their own domain need the Pro plan.
+
+A cook's own domain: add it in Railway, point it as Railway says, then enter it at `/owner` under that cook. Their page shows there. Booking and signing in happen on the cook's address under your domain, so a sign-in is never stored on a domain you do not control.
 
 ## 3b. Beta label and help
 
@@ -72,9 +79,10 @@ Make a key at platform.claude.com, set a monthly spend limit there, and set `ANT
 - Check with a CPA how sales tax applies to your services. The rates in the app run through March 31, 2027. The owner page asks for each new quarter; quotes for later dates wait until then.
 - Sign in with an `OWNER_EMAILS` address and open `/owner` to approve cooks. A kitchen is not public until you do.
 - The rules at `/start` and the home kitchen notice come from Georgia's pages as they were in December 2026. Read them again before you open, and once a year.
-- Turn on daily backups in Supabase, and try restoring one.
+- Open the Postgres service, Backups, and turn on daily and weekly backups. Then use **Restore into new service** on one, check it, and delete the copy. Railway does not back up buckets, so photos have no second copy.
 
 ## If something goes wrong
 
-- Look at `/owner` first. Vercel, Logs has the full errors. Alerts that did not send are in the `outbox` table with the reason.
+- If a new version does not start, read its deploy log. `Missing setting` names the variable to add. If a database update fails, that update is undone and the old version keeps running.
+- Look at `/owner` first. The service's logs on Railway have the full errors. Alerts that did not send are in the `outbox` table with the reason.
 - The timed job runs every ten minutes to retry refunds and alerts. Reminders go out between 9 am and 6 pm Atlanta time.
